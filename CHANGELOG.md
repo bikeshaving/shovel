@@ -8,6 +8,7 @@ All notable changes to Shovel will be documented in this file.
 
 - **`@b9g/assets/global.d.ts` is removed** — the file of ambient declarations that typed `*.css`, `*.svg` and other imports as URL strings is no longer published. Ambient declarations are global to a program, so they belong in the application: declare the file types you import in your own project, or with TypeScript 7.1+ use the single `with {type: "asset"}` declaration below. The file's catch-all `declare module "*"` also mistyped every attributed import under TypeScript 7.1, such as `with {type: "json"}`. See [Assets reference](docs/reference/assets.md#typescript).
 - **`trailingSlash()` no longer normalizes paths starting with `//`** — a path such as `//foo/` is left alone, because the redirect would leave the origin. Otherwise it behaves as before: it only redirects when the request would be a 404, wherever it is declared. ([#121](https://github.com/bikeshaving/shovel/pull/121))
+- **`@b9g/router` middleware prefixes are patterns** — the prefix in `router.use(prefix, middleware)` is now matched like a route pattern, on segment boundaries, so `:params`, `*` and `(...)` in a prefix are pattern syntax instead of literal text. `use("/files*", mw)` now runs on `/files/a`, and `use("/a(b)", mw)` runs on `/ab` instead of `/a(b)`. A prefix of `/` now applies to every path, like global middleware. ([#125](https://github.com/bikeshaving/shovel/pull/125))
 
 ### Features
 
