@@ -117,6 +117,19 @@ export interface MountOptions {
 /**
  * Options for a Router
  */
+/**
+ * Options for router.handle()
+ */
+export interface HandleOptions {
+	/**
+	 * Answers for a route that matched but has no handler, as every route of
+	 * a router from Router.fromJSON() does, in place of a 404. A client passes
+	 * a function that sends the request on to the server. Middleware runs
+	 * around it as it would around the route's own handler.
+	 */
+	forward?: (request: Request) => Response | Promise<Response>;
+}
+
 export interface RouterOptions {
 	/**
 	 * Longest pathname the router will match, in characters. Longer requests
@@ -1323,7 +1336,10 @@ export class Router {
 	 * Handle a request - main entrypoint for ServiceWorker usage
 	 * Executes the matched handler with middleware chain
 	 */
-	async handle(request: Request): Promise<Response> {
+	async handle(
+		request: Request,
+		options: HandleOptions = {},
+	): Promise<Response> {
 		const executor = this.#ensureCompiled();
 
 		let response: Response;
@@ -1342,6 +1358,7 @@ export class Router {
 				// Route found - use its handler and context
 				handler =
 					matchResult.handler ??
+					options.forward ??
 					(async () => {
 						throw new NotFound("Route has no handler");
 					});

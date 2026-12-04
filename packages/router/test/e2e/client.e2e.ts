@@ -32,7 +32,11 @@ const names = (import.meta.env.E2E_BROWSERS ?? "chromium,firefox,webkit")
 let documents: string[] = [];
 let script = "";
 
-function makeRouter(): Router {
+/**
+ * `held` is false to tell the page not to use precommit handlers, so that
+ * the path for browsers without them runs in browsers that have them.
+ */
+function makeRouter(held: boolean): Router {
 	const router = new Router();
 
 	/** A whole document for the browser, or only the content for the client */
@@ -53,6 +57,7 @@ function makeRouter(): Router {
 	<a id="gate" href="/gate">gate</a>
 	<a id="secret" href="/secret">secret</a>
 	<a id="broken" href="/broken">broken</a>
+	<a id="shortcut" href="/shortcut">shortcut</a>
 	<a id="missing" href="/missing">missing</a>
 	<a id="loop" href="/a">loop</a>
 	<a id="hash" href="#section">hash</a>
@@ -64,7 +69,10 @@ function makeRouter(): Router {
 </form>
 <div id="view">server: ${content}</div>
 <div id="section">section</div>
-<script>window.__ROUTES__ = ${JSON.stringify(JSON.stringify(router))}</script>
+<script>
+	window.__ROUTES__ = ${JSON.stringify(JSON.stringify(router))};
+	${held ? "" : "window.__PRECOMMIT__ = false;"}
+</script>
 <script type="module" src="/app.js"></script>`,
 			{status, headers: {"Content-Type": "text/html"}},
 		);
@@ -89,6 +97,10 @@ function makeRouter(): Router {
 	router
 		.route("/gate", {name: "gate"})
 		.get((request) => Response.redirect(new URL("/posts/1", request.url), 302));
+	// The client's middleware redirects this one before any request is made
+	router
+		.route("/shortcut", {name: "shortcut"})
+		.get((request) => page("shortcut", request));
 	router
 		.route("/broken", {name: "broken"})
 		.get((request) => page("broken", request, 500));
@@ -123,6 +135,10 @@ async function handled(page: Page): Promise<string[]> {
 	return page.evaluate(() => (globalThis as any).__handled__);
 }
 
+async function loads(page: Page): Promise<string[]> {
+	return page.evaluate(() => (globalThis as any).__loads__);
+}
+
 async function entries(page: Page): Promise<string[]> {
 	return page.evaluate(() =>
 		(globalThis as any).navigation
@@ -149,8 +165,14 @@ async function waitForView(page: Page, text: string): Promise<void> {
 // Tests
 // ============================================================================
 
-for (const name of names) {
-	describe(`@b9g/router/client in ${name}`, () => {
+const modes = names.flatMap((name) => [
+	{name, held: true},
+	{name, held: false},
+]);
+
+for (const {name, held} of modes) {
+	const mode = held ? "" : ", without precommit handlers";
+	describe(`@b9g/router/client in ${name}${mode}`, () => {
 		let server: ReturnType<typeof Bun.serve>;
 		let browser: Browser;
 		let page: Page;
@@ -165,7 +187,7 @@ for (const name of names) {
 				throw new AggregateError(built.logs, "Could not build the page script");
 			}
 			script = await built.outputs[0].text();
-			const router = makeRouter();
+			const router = makeRouter(held);
 			server = Bun.serve({
 				port: 0,
 				hostname: "127.0.0.1",
@@ -191,6 +213,12 @@ for (const name of names) {
 
 		test("the browser has a Navigation API", async () => {
 			expect(await page.evaluate(() => "navigation" in globalThis)).toBe(true);
+			const precommit = await page.evaluate(
+				() => (globalThis as any).__precommit__,
+			);
+			if (name === "chromium") {
+				expect(precommit).toBe(held);
+			}
 		});
 
 		test("a link to a route is handled without loading a document", async () => {
@@ -200,7 +228,9 @@ for (const name of names) {
 
 			expect(await sameDocument(page)).toBe(true);
 			expect(documents).toEqual([]);
-			expect(await handled(page)).toEqual(["GET /posts/1"]);
+			expect(await handled(page)).toEqual(["/posts/1"]);
+			// The request was made before the URL changed
+			expect(await loads(page)).toEqual(["GET /posts/1 from /"]);
 			expect(await entries(page)).toEqual(["/", "/posts/1"]);
 		});
 
@@ -211,7 +241,8 @@ for (const name of names) {
 
 			expect(await sameDocument(page)).toBe(true);
 			expect(documents).toEqual([]);
-			expect(await handled(page)).toEqual(["GET /posts/7?x=1"]);
+			expect(await handled(page)).toEqual(["/posts/7?x=1"]);
+			expect(await loads(page)).toEqual(["GET /posts/7?x=1 from /"]);
 			expect(await entries(page)).toEqual(["/", "/posts/7"]);
 		});
 
@@ -233,6 +264,8 @@ for (const name of names) {
 			await page.goBack();
 			await waitForView(page, "post: post 1");
 			expect(page.url()).toBe(origin + "/posts/1");
+			// A back or forward has changed the URL by the time of its request
+			expect((await loads(page)).at(-1)).toBe("GET /posts/1 from /posts/1");
 
 			await page.goForward();
 			await waitForView(page, "post: post 2");
@@ -241,14 +274,17 @@ for (const name of names) {
 			expect(documents).toEqual([]);
 		});
 
-		test("a redirect only the server knows replaces the navigation", async () => {
+		test("a redirect only the server knows is shown at its target", async () => {
 			await page.click("#gate");
 			await page.waitForURL(origin + "/posts/1");
 			await waitForView(page, "post: post 1");
 
 			expect(await sameDocument(page)).toBe(true);
-			expect(await handled(page)).toEqual(["GET /gate", "GET /posts/1"]);
-			// /gate does not stay in the history
+			// One request, which followed the redirect, and one render
+			expect(await loads(page)).toEqual(["GET /gate from /"]);
+			expect(await handled(page)).toEqual(["/posts/1"]);
+			expect(documents).toEqual([]);
+			// /gate never gets a history entry
 			expect(await entries(page)).toEqual(["/", "/posts/1"]);
 		});
 
@@ -258,11 +294,22 @@ for (const name of names) {
 			await waitForView(page, "post: post 5");
 
 			expect(await sameDocument(page)).toBe(true);
-			expect(await handled(page)).toEqual([
-				"POST /posts/5",
-				"GET /posts/5?saved=hello",
-			]);
+			expect(await loads(page)).toEqual(["POST /posts/5 from /"]);
+			expect(await handled(page)).toEqual(["/posts/5?saved=hello"]);
 			expect(await entries(page)).toEqual(["/", "/posts/5"]);
+		});
+
+		test("a redirect from the client's middleware is followed", async () => {
+			await page.click("#shortcut");
+			await page.waitForURL(origin + "/posts/3");
+			await waitForView(page, "post: post 3");
+
+			expect(await sameDocument(page)).toBe(true);
+			expect(await loads(page)).toEqual([
+				"GET /shortcut from /",
+				"GET /posts/3 from /",
+			]);
+			expect(await entries(page)).toEqual(["/", "/posts/3"]);
 		});
 
 		test("a reload loads the document again", async () => {
