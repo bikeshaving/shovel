@@ -1,5 +1,5 @@
 /**
- * End-to-end tests for @b9g/router/client in real browsers.
+ * End-to-end tests for router.connect() in real browsers.
  *
  * Run with `bun run test:e2e`. It needs Playwright's browsers:
  * `bunx playwright install chromium firefox webkit`. Set E2E_BROWSERS to a
@@ -172,7 +172,7 @@ const modes = names.flatMap((name) => [
 
 for (const {name, held} of modes) {
 	const mode = held ? "" : ", without precommit handlers";
-	describe(`@b9g/router/client in ${name}${mode}`, () => {
+	describe(`router.connect() in ${name}${mode}`, () => {
 		let server: ReturnType<typeof Bun.serve>;
 		let browser: Browser;
 		let page: Page;

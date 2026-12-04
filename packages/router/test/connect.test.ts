@@ -1,11 +1,11 @@
 import {test, expect, describe} from "bun:test";
-import {Router} from "../src/index.js";
-import {trailingSlash} from "../src/middleware.js";
 import {
-	listen,
+	Router,
+	type ClientNavigation,
 	type NavigateEventLike,
 	type NavigationLike,
-} from "../src/client.js";
+} from "../src/index.js";
+import {trailingSlash} from "../src/middleware.js";
 
 const origin = "http://x.com";
 
@@ -191,6 +191,33 @@ class FakeNavigation implements NavigationLike {
 	}
 }
 
+/**
+ * router.connect(), with the two things a test has to stand in for: whether
+ * the browser has precommit handlers, which connect() reads off the global,
+ * and the server, which a last middleware answers for in place of fetch.
+ */
+function listen(
+	router: Router,
+	render: (
+		response: Response,
+		navigation: ClientNavigation,
+	) => void | Promise<void>,
+	options: {
+		navigation: NavigationLike;
+		precommit: boolean;
+		fetch: (request: Request) => Response | Promise<Response>;
+	},
+): () => void {
+	const global = globalThis as {NavigationPrecommitController?: unknown};
+	if (options.precommit) {
+		global.NavigationPrecommitController = class {};
+	} else {
+		delete global.NavigationPrecommitController;
+	}
+	router.use(options.fetch);
+	return router.connect(options.navigation, render);
+}
+
 function setup(precommit: boolean, server = makeServer()) {
 	const navigation = new FakeNavigation();
 	const requests: string[] = [];
@@ -271,7 +298,7 @@ describe("router.resolve()", () => {
 	});
 });
 
-describe("listen()", () => {
+describe("router.connect()", () => {
 	test("with a precommit handler, the URL commits once the response is in", async () => {
 		const {navigation, requests} = setup(true);
 		navigation.dispatch("/posts/42?draft=1");
@@ -575,7 +602,7 @@ describe("listen()", () => {
 			"push /posts/2 browser",
 		]);
 
-		const noop = listen(new Router(), () => {});
+		const noop = new Router().connect(undefined, () => {});
 		expect(() => noop()).not.toThrow();
 	});
 });

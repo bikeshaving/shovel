@@ -22,7 +22,7 @@
   "scripts": {
     "build": "bun run --filter './packages/*' build && libuild build --save",
     "test": "bun test packages/*/test test",
-    "test:e2e": "bun test --timeout 30000 ./packages/router/test/e2e/client.e2e.ts",
+    "test:e2e": "bun test --timeout 30000 ./packages/router/test/e2e/connect.e2e.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --ext .js,.jsx,.ts,.tsx .",
     "lint:fix": "eslint --ext .js,.jsx,.ts,.tsx . --fix",

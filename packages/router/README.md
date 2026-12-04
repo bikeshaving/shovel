@@ -95,19 +95,12 @@ Add global middleware.
 router.use(loggingMiddleware);
 ```
 
-##### `handle(request, options?): Promise<Response>`
+##### `handle(request): Promise<Response>`
 
 Handle an incoming request and return a response.
 
 ```javascript
 const response = await router.handle(request);
-```
-
-`options.forward` answers for a route that matched but has no handler, in place of a 404. Every route of a router from `Router.fromJSON()` is one. Middleware runs around it as it would around the route's own handler.
-
-```javascript
-// In the browser: run the middleware, and let the server answer
-const response = await client.handle(request, {forward: (request) => fetch(request)});
 ```
 
 ##### `mount(path, subrouter, options?)`
@@ -255,11 +248,10 @@ client.resolve('https://example.com/nope');     // null
 
 ### Client-side navigation
 
-`@b9g/router/client` turns a router into client-side navigation, using the browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API). A navigation becomes a request that the router answers, in the browser, with the same middleware model as on the server.
+`router.connect()` connects a router to the browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API). A navigation becomes a request that the router answers, in the browser, with the same middleware model as on the server.
 
 ```javascript
 import {Router} from '@b9g/router';
-import {listen} from '@b9g/router/client';
 
 const router = Router.fromJSON(routes); // the server's JSON.stringify(router)
 
@@ -268,7 +260,7 @@ router.use((request) => {
   request.headers.set('X-Requested-With', 'router');
 });
 
-const stop = listen(router, async (response, {url, route, load}) => {
+const disconnect = router.connect(window.navigation, async (response, {url, route, load}) => {
   if (!response.ok) {
     // Nothing to render: load the server's own page for this URL
     return load();
@@ -277,30 +269,30 @@ const stop = listen(router, async (response, {url, route, load}) => {
 });
 ```
 
-For each navigation, `listen()` asks the router what to do:
+##### `connect(navigation, render): () => void`
 
-- **A route matches:** `listen()` makes a `Request` for the URL, with the form data of a form submission as a POST, and passes it to `router.handle()`. The router's middleware runs. A route with no handler of its own, as every route from `fromJSON()` is, is sent on to the server with `fetch`. Your callback is then called with the response.
+For each navigation, the router decides what to do:
+
+- **A route matches:** the router makes a `Request` for the URL, with the form data of a form submission as a POST, and handles it as `handle()` would. Its middleware runs. A route with no handler of its own, as every route from `fromJSON()` is, is sent on to the server with `fetch`. `render` is then called with the response.
 - **A redirect applies:** the navigation starts over at the redirect's target, without a request and without leaving a history entry for the URL that redirected.
 - **Anything else is left to the browser,** which loads the page from the server as usual: other origins, downloads, hash changes, reloads, and any URL the router has no route or redirect for, including routes declared with `serialize: false`.
 
-The URL changes once the response is in, and then the callback runs. So:
+The URL changes once the response is in, and then `render` runs. So:
 
-- **A redirect never shows the URL it came from.** That holds for a redirect the server sends, which `fetch` follows, and for a redirect response returned by the router's own middleware or handlers. The callback gets the final `url`, the route that matches it, and the response already fetched for it. If the redirect leads somewhere the router has no route for, the browser loads it.
+- **A redirect never shows the URL it came from.** That holds for a redirect the server sends, which `fetch` follows, and for a redirect response returned by the router's own middleware or handlers. `render` gets the final `url`, the route that matches it, and the response already fetched for it. If the redirect leads somewhere the router has no route for, the browser loads it.
 - **Back and forward are the exception.** The browser has changed the URL before the request is made. A redirect then replaces the history entry it landed on.
-- **The callback always gets a response.** `router.handle()` turns errors into error responses, a failed `fetch` included. Call `load()` to load the URL from the server as a whole document instead, for an error or a response that is not HTML. It is a GET, even where the navigation was a form POST.
-- **A superseded navigation is dropped.** If another navigation starts before the response is in, the callback is not called for the first.
+- **`render` always gets a response.** Errors become error responses, as in `handle()`, a failed `fetch` included. Call `load()` to load the URL from the server as a whole document instead, for an error or a response that is not HTML. It is a GET, even where the navigation was a form POST.
+- **A superseded navigation is dropped.** If another navigation starts before the response is in, `render` is not called for the first.
 
-The callback's second argument has `url`, `route` (`name`, `params`, `pattern`), the `request` that was answered, a `signal` that aborts if the navigation is superseded, the navigate `event`, and `load()`.
+The second argument to `render` has `url`, `route` (`name`, `params`, `pattern`), the `request` that was answered, a `signal` that aborts if the navigation is superseded, the navigate `event`, and `load()`.
 
-`listen()` returns a function that stops listening. It does not run for the page's first load, which the server has already rendered.
+`connect()` returns a function that disconnects. It does not call `render` for the page's first load, which the server has already rendered.
 
-Options, as `listen(router, render, options)`:
+To answer a route in the browser without the server, give it a handler on the client router. To change how requests reach the server, add middleware: one that returns a response answers in place of `fetch`.
 
-- **`navigation`** defaults to `window.navigation`.
-- **`fetch`** sends a request on to the server. It defaults to `fetch`.
-- **`precommit`** says whether the browser can hold a URL back until the response is in, with a [precommit handler](https://developer.mozilla.org/en-US/docs/Web/API/NavigateEvent/intercept). It is detected by default. Without one, `listen()` cancels the navigation and starts it again once the response is in. The result is the same, except that the browser shows no loading indicator in the meantime, and the promises of a `navigation.navigate()` call that started it reject.
+**Browser support.** There is no History API fallback. `window.navigation` is `undefined` in a browser without the Navigation API; `connect()` then does nothing and every navigation is an ordinary page load. To get client-side navigation there, pass a polyfill's object instead.
 
-There is no History API fallback. In a browser without the Navigation API, `listen()` does nothing and every navigation is an ordinary page load. Load a Navigation API polyfill before calling it if you need client-side navigation there, or pass your own object as the `navigation` option.
+Holding the URL back until the response is in uses a [precommit handler](https://developer.mozilla.org/en-US/docs/Web/API/NavigateEvent/intercept) where the browser has one. Where it does not, the router cancels the navigation and starts it again once the response is in. The result is the same, except that the browser shows no loading indicator in the meantime, and the promises of a `navigation.navigate()` call that started it reject.
 
 ### Context Object
 

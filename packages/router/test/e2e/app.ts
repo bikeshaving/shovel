@@ -3,8 +3,7 @@
  * serialized routes, which sends each navigation's request on to the server
  * and puts the response in #view.
  */
-import {Router} from "../../src/index.js";
-import {listen} from "../../src/client.js";
+import {Router, type NavigationLike} from "../../src/index.js";
 
 declare const document: {
 	getElementById(id: string): {textContent: string | null} | null;
@@ -42,8 +41,14 @@ router.use((request: Request) =>
 		: null,
 );
 
-listen(
-	router,
+if (!state.__precommit__) {
+	// connect() looks for this to tell whether precommit handlers exist
+	delete (globalThis as {NavigationPrecommitController?: unknown})
+		.NavigationPrecommitController;
+}
+
+router.connect(
+	(globalThis as {navigation?: NavigationLike}).navigation,
 	async (response, {url, route, load}) => {
 		if (!response.ok) {
 			// Nothing to show here: let the server's own page take over
@@ -55,6 +60,5 @@ listen(
 		document.getElementById("view")!.textContent =
 			`${route.name ?? "unnamed"}: ${text}`;
 	},
-	{precommit: state.__precommit__},
 );
 state.__handled__ = [];
