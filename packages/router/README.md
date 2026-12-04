@@ -256,11 +256,15 @@ import {listen} from '@b9g/router/client';
 
 const router = Router.fromJSON(routes); // the server's JSON.stringify(router)
 
-const stop = listen(router, async ({url, route, signal, redirect}) => {
+const stop = listen(router, async ({url, route, signal, redirect, load}) => {
   const response = await fetch(url, {signal});
   if (response.redirected) {
     // A redirect only the server could decide
     return redirect(response.url);
+  }
+  if (!response.ok) {
+    // Nothing to render: load the server's own page for this URL
+    return load();
   }
   render(route.name, route.params, await response.text());
 });
@@ -270,7 +274,9 @@ For each navigation, `listen()` asks the router what to do:
 
 - **A route matches:** the URL changes and your handler is called with the URL, the matched route (`name`, `params`, `pattern`), the `method` and `formData` of a form submission, and a `signal` that aborts if the navigation is superseded. The navigation finishes when the handler's promise settles. The browser restores scroll and resets focus.
 - **A redirect applies:** the navigation starts over at the redirect's target, without leaving a history entry for the URL that redirected.
-- **Anything else is left to the browser,** which loads the page from the server as usual: other origins, downloads, hash changes, and any URL the router has no route or redirect for, including routes declared with `serialize: false`.
+- **Anything else is left to the browser,** which loads the page from the server as usual: other origins, downloads, hash changes, reloads, and any URL the router has no route or redirect for, including routes declared with `serialize: false`.
+
+The URL has already changed by the time the handler runs. Where the handler cannot show the page, such as an error response or something that is not HTML, call `load()` to load the URL from the server as a whole document. It is a GET, even where the navigation was a form POST.
 
 `listen()` returns a function that stops listening. It does not run for the page's first load, which the server has already rendered.
 

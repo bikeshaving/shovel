@@ -19,7 +19,7 @@ state.__handled__ = [];
 
 listen(
 	Router.fromJSON(state.__ROUTES__),
-	async ({url, route, method, formData, signal, redirect}) => {
+	async ({url, route, method, formData, signal, redirect, load}) => {
 		state.__handled__.push(`${method} ${url.pathname}${url.search}`);
 		const response = await fetch(url, {
 			method,
@@ -30,6 +30,11 @@ listen(
 		if (response.redirected) {
 			// A redirect only the server could decide
 			redirect(response.url);
+			return;
+		}
+		if (!response.ok) {
+			// Nothing to show here: let the server's own page take over
+			load();
 			return;
 		}
 		const text = await response.text();

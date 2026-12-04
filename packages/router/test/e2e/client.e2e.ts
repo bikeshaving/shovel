@@ -52,6 +52,7 @@ function makeRouter(): Router {
 	<a id="old" href="/old/7?x=1">old 7</a>
 	<a id="gate" href="/gate">gate</a>
 	<a id="secret" href="/secret">secret</a>
+	<a id="broken" href="/broken">broken</a>
 	<a id="missing" href="/missing">missing</a>
 	<a id="loop" href="/a">loop</a>
 	<a id="hash" href="#section">hash</a>
@@ -88,6 +89,9 @@ function makeRouter(): Router {
 	router
 		.route("/gate", {name: "gate"})
 		.get((request) => Response.redirect(new URL("/posts/1", request.url), 302));
+	router
+		.route("/broken", {name: "broken"})
+		.get((request) => page("broken", request, 500));
 	router
 		.route("/secret", {serialize: false})
 		.get((request) => page("secret", request));
@@ -259,6 +263,33 @@ for (const name of names) {
 				"GET /posts/5?saved=hello",
 			]);
 			expect(await entries(page)).toEqual(["/", "/posts/5"]);
+		});
+
+		test("a reload loads the document again", async () => {
+			await page.click("#post1");
+			await waitForView(page, "post: post 1");
+
+			await page.reload();
+			await page.waitForFunction(() => "__handled__" in globalThis);
+			expect(await sameDocument(page)).toBe(false);
+			expect(documents).toEqual(["/posts/1"]);
+			expect(await handled(page)).toEqual([]);
+			await expect(view(page)).resolves.toBe("server: post 1");
+		});
+
+		test("the handler can give up and load the document", async () => {
+			const response = page.waitForResponse(
+				(r) =>
+					r.url() === origin + "/broken" &&
+					r.request().resourceType() === "document",
+			);
+			await page.click("#broken");
+			expect((await response).status()).toBe(500);
+			await waitForView(page, "server: broken");
+
+			expect(await sameDocument(page)).toBe(false);
+			expect(documents).toEqual(["/broken"]);
+			expect(await entries(page)).toEqual(["/", "/broken"]);
 		});
 
 		test("a route left out of the serialized router loads from the server", async () => {

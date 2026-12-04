@@ -44,6 +44,7 @@ export interface NavigationLike {
 		listener: (event: NavigateEventLike) => void,
 	): void;
 	navigate(url: string, options?: {history?: string; info?: unknown}): unknown;
+	reload(): unknown;
 }
 
 /**
@@ -68,6 +69,12 @@ export interface ClientNavigation {
 	 * back with `response.redirected`: `redirect(response.url)`.
 	 */
 	redirect(url: string | URL): void;
+	/**
+	 * Give up and load this URL from the server as a whole document, for a
+	 * response the page cannot show, such as an error or something that is
+	 * not HTML. It is a GET, even where the navigation was a form POST.
+	 */
+	load(): void;
 }
 
 export interface ListenOptions {
@@ -82,7 +89,8 @@ export interface ListenOptions {
  * redirects are applied first. Returns a function that stops listening.
  *
  * The browser handles everything else as usual: other origins, downloads,
- * hash changes, and any URL the router has no route or redirect for.
+ * hash changes, reloads, and any URL the router has no route or redirect
+ * for.
  */
 export function listen(
 	router: Router,
@@ -100,7 +108,9 @@ export function listen(
 		if (
 			!event.canIntercept ||
 			event.hashChange ||
-			event.downloadRequest !== null
+			event.downloadRequest !== null ||
+			// A reload asks for the document again, scripts and styles included
+			event.navigationType === "reload"
 		) {
 			return;
 		}
@@ -138,6 +148,13 @@ export function listen(
 					event,
 					redirect(to) {
 						navigation.navigate(new URL(to, url).href, {history: "replace"});
+					},
+					load() {
+						// The URL has already changed, and reloads are not handled
+						// here. A superseded navigation no longer owns the URL.
+						if (!event.signal.aborted) {
+							navigation.reload();
+						}
 					},
 				});
 			},

@@ -34,11 +34,14 @@ class FakeNavigation implements NavigationLike {
 	/** One line per navigation, in order */
 	log: string[];
 	pending: Promise<void>[];
+	/** The URL of the last navigation the listener intercepted */
+	current: string;
 
 	constructor() {
 		this.listeners = new Set();
 		this.log = [];
 		this.pending = [];
+		this.current = origin + "/";
 	}
 
 	addEventListener(
@@ -59,6 +62,10 @@ class FakeNavigation implements NavigationLike {
 		this.dispatch(url, {
 			navigationType: options.history === "replace" ? "replace" : "push",
 		});
+	}
+
+	reload() {
+		this.dispatch(this.current, {navigationType: "reload"});
 	}
 
 	dispatch(
@@ -92,6 +99,7 @@ class FakeNavigation implements NavigationLike {
 			},
 			intercept: (options) => {
 				outcome = "intercepted";
+				this.current = href;
 				if (options?.handler) this.pending.push(options.handler());
 			},
 		};
@@ -277,6 +285,30 @@ describe("listen()", () => {
 		]);
 		expect(handled[0].method).toBe("POST");
 		expect(handled[0].formData?.get("title")).toBe("hello");
+	});
+
+	test("a reload is left to the browser", () => {
+		const {navigation, handled} = setup();
+		navigation.dispatch("/posts/1", {navigationType: "reload"});
+		navigation.dispatch("/old/1", {navigationType: "reload"});
+		expect(navigation.log).toEqual([
+			"reload /posts/1 browser",
+			"reload /old/1 browser",
+		]);
+		expect(handled).toHaveLength(0);
+	});
+
+	test("the handler can give up and load the document", async () => {
+		const navigation = new FakeNavigation();
+		listen(Router.fromJSON(JSON.stringify(makeServer())), (nav) => nav.load(), {
+			navigation,
+		});
+		navigation.dispatch("/posts/1");
+		await Promise.all(navigation.pending);
+		expect(navigation.log).toEqual([
+			"push /posts/1 intercepted",
+			"reload /posts/1 browser",
+		]);
 	});
 
 	test("the handler can redirect, replacing the navigation", async () => {
