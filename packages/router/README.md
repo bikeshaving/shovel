@@ -156,18 +156,23 @@ Create a redirect. `from` is a pattern like `/old/:id`, with `:id` reusable in `
 ```javascript
 import {redirect} from '@b9g/router';
 
-// Registered: answers before any route
 router.use(redirect('/old/:id', '/new/:id'));
+// The same thing
+router.redirect('/old/:id', '/new/:id');
+```
 
-// Called inside middleware: returns the redirect Response, or null
-router.use(async function* (request) {
-  const response = redirect(/^\/beta\/(.*)$/, '/$1')(request);
-  if (response) return response;
-  return yield request;
+A redirect is also a function: call it with a request and it returns the redirect `Response`, or `null` when the request does not match. A registered redirect behaves like this function middleware:
+
+```javascript
+const toNew = redirect('/old/:id', '/new/:id');
+
+router.use((request) => {
+  // A response ends the chain here; null carries on to the next middleware
+  return toNew(request);
 });
 ```
 
-A registered redirect behaves like middleware that returns a response. It answers before any route, wherever the routes are declared. Middleware declared before it wraps the redirect response, and middleware declared after it does not run when it redirects.
+So it answers before any route, wherever the routes are declared. Middleware declared before it wraps the redirect response, and middleware declared after it does not run when it redirects.
 
 ```javascript
 router.use(cors());                 // adds CORS headers to the redirect
@@ -175,7 +180,28 @@ router.redirect('/old', '/new');
 router.use(auth);                   // skipped when /old redirects
 ```
 
-Pass `{fallback: true}` for a redirect that only applies when the request would otherwise be a 404. It behaves like generator middleware that yields first: the rest of the chain runs, middleware and route alike, and it redirects if the result is a 404, thrown or returned. `trailingSlash()` is a fallback redirect.
+Pass `{fallback: true}` for a redirect that only applies when the request would otherwise be a 404. `trailingSlash()` is a fallback redirect. It behaves like this generator middleware, which yields first so that the rest of the chain runs, middleware and route alike, and redirects if the result is a 404, thrown or returned:
+
+```javascript
+import {isHTTPError} from '@b9g/http-errors';
+
+router.use(async function* (request) {
+  try {
+    const response = yield request;
+    if (response.status !== 404) return response;
+    // A returned 404: redirect if the request matches
+    return toNew(request) ?? response;
+  } catch (error) {
+    // A thrown 404: the same, or else pass the error on
+    const redirected =
+      isHTTPError(error) && error.status === 404 && toNew(request);
+    if (!redirected) throw error;
+    return redirected;
+  }
+});
+```
+
+The middleware written out by hand differs from the registered redirect in two ways: it is not included in `router.toJSON()`, and it is not covered by the loop check below.
 
 ```javascript
 // /docs/intro is served by its route; every other /docs/* page redirects
@@ -264,9 +290,8 @@ Handler and middleware functions receive a context object:
 Middleware can extend context with custom properties:
 
 ```javascript
-router.use(async function* (request, context) {
+router.use(async (request, context) => {
   context.user = await authenticate(request);
-  return yield request;
 });
 ```
 
@@ -299,12 +324,11 @@ router.route('/api/posts')
 const router = new Router();
 
 // Add user to context
-router.use(async function* (request, context) {
+router.use(async (request, context) => {
   const token = request.headers.get('Authorization')?.replace('Bearer ', '');
   if (token) {
     context.user = await verifyToken(token);
   }
-  return yield request;
 });
 
 // Protected route
