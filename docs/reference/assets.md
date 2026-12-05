@@ -9,9 +9,9 @@ Static asset pipeline with content-based hashing.
 Import assets using [import attributes](https://github.com/tc39/proposal-import-attributes):
 
 ```typescript
-import logo from "./logo.svg" with { assetBase: "/assets/" };
-import styles from "./styles.css" with { assetBase: "/assets/" };
-import client from "./client.ts" with { assetBase: "/assets/" };
+import logo from "./logo.svg" with { type: "asset", assetBase: "/assets/" };
+import styles from "./styles.css" with { type: "asset", assetBase: "/assets/" };
+import client from "./client.ts" with { type: "asset", assetBase: "/assets/" };
 
 // logo = "/assets/logo-a1b2c3d4.svg"
 // styles = "/assets/styles-e5f6g7h8.css"
@@ -24,12 +24,15 @@ import client from "./client.ts" with { assetBase: "/assets/" };
 |-----------|------|-------------|
 | `assetBase` | `string` | Required. URL path prefix |
 | `assetName` | `string` | Override output filename |
-| `type` | `"css"` | Extract CSS from JS bundle |
+| `type` | `"asset"` \| `"css"` | `"asset"` marks an asset import so TypeScript can type it (see [TypeScript](#typescript)); `"css"` extracts CSS from a JS bundle |
+
+`type: "asset"` is optional at build time: an import with only `assetBase` is still an asset import. Use `type: "asset"` because it is the form TypeScript can type.
 
 ### Custom Filenames
 
 ```typescript
 import favicon from "./favicon.ico" with {
+  type: "asset",
   assetBase: "/",
   assetName: "favicon.ico"
 };
@@ -39,9 +42,29 @@ import favicon from "./favicon.ico" with {
 ### CSS Extraction
 
 ```typescript
-import clientJs from "./client.ts" with { assetBase: "/assets/" };
-import clientCss from "./client.ts" with { assetBase: "/assets/", type: "css" };
+import clientJs from "./client.ts" with { type: "asset", assetBase: "/assets/" };
+import clientCss from "./client.ts" with { type: "css", assetBase: "/assets/" };
 ```
+
+### TypeScript
+
+Asset imports evaluate to URL strings. With TypeScript 7.1 or later, declare that once in your project, for example in `src/assets.d.ts`:
+
+```typescript
+declare module "*" with { type: "asset" } {
+  const url: string;
+  export default url;
+}
+```
+
+Any import with `type: "asset"` is then typed as `string`, whatever the file, including `.ts` entry points that TypeScript would otherwise type as the module's own exports. The other attributes (`assetBase`, `assetName`) can be present. Imports without `type: "asset"` resolve as before.
+
+Notes:
+
+- TypeScript versions before 7.1 report a syntax error for this declaration, so only add the file once your project uses TypeScript 7.1+. Until then, `// @ts-expect-error` above a `.ts` asset import keeps the type checker quiet.
+- `type: "css"` imports are not covered by this declaration.
+- Glob imports (`"./public/**/*"`) return an object mapping paths to URLs, but the declaration types them as `string` if they carry `type: "asset"`. Leave `type: "asset"` off glob imports.
+- An ambient `declare module "*"` without attributes (such as the fallback in `@b9g/assets/global.d.ts`) also matches every import that has attributes under TypeScript 7.1, including `with { type: "json" }`, and types it with that declaration.
 
 ---
 

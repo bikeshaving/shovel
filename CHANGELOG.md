@@ -6,6 +6,8 @@ All notable changes to Shovel will be documented in this file.
 
 ### Features
 
+- **`type: "asset"` import attribute** — `import client from "./client.ts" with {type: "asset", assetBase: "/assets/"}` marks an asset import. With TypeScript 7.1+, one ambient declaration in your project, `declare module "*" with {type: "asset"} { const url: string; export default url; }`, types every such import as a URL string, including `.ts` entry points that TypeScript otherwise typed as the module's own exports. Imports with only `assetBase` keep working as before; `type: "asset"` without `assetBase` is a build error. `create-shovel` templates now emit `type: "asset"`. See [Assets reference](docs/reference/assets.md#typescript).
+
 - **`@b9g/router` limits pathname length** — `new Router({maxPathLength})`, default 2048 characters. A longer pathname gets `414 URI Too Long` before any matching, which bounds how long a backtracking-prone pattern such as `/*/*/*/end` can take to fail. ([#129](https://github.com/bikeshaving/shovel/pull/129))
 
 ### Bug Fixes
