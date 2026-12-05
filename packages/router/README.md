@@ -103,7 +103,7 @@ Handle an incoming request and return a response.
 const response = await router.handle(request);
 ```
 
-##### `mount(path, subrouter)`
+##### `mount(path, subrouter, options?)`
 
 Mount a subrouter at a specific path prefix.
 
@@ -149,6 +149,154 @@ router.middlewares.forEach(mw => {
 });
 ```
 
+### `redirect(from, to, options?)`
+
+Create a redirect. `from` is a pattern like `/old/:id`, with `:id` reusable in `to`, or a `RegExp` with `$1` and so on in `to`. The default status is 301.
+
+```javascript
+import {redirect} from '@b9g/router';
+
+router.use(redirect('/old/:id', '/new/:id'));
+// The same thing
+router.redirect('/old/:id', '/new/:id');
+```
+
+A redirect is also a function: call it with a request and it returns the redirect `Response`, or `null` when the request does not match. A registered redirect behaves like this function middleware:
+
+```javascript
+const toNew = redirect('/old/:id', '/new/:id');
+
+router.use((request) => {
+  // A response ends the chain here; null carries on to the next middleware
+  return toNew(request);
+});
+```
+
+So it answers before any route, wherever the routes are declared. Middleware declared before it wraps the redirect response, and middleware declared after it does not run when it redirects.
+
+```javascript
+router.use(cors());                 // adds CORS headers to the redirect
+router.redirect('/old', '/new');
+router.use(auth);                   // skipped when /old redirects
+```
+
+Pass `{fallback: true}` for a redirect that only applies when the request would otherwise be a 404. `trailingSlash()` is a fallback redirect. It behaves like this generator middleware, which yields first so that the rest of the chain runs, middleware and route alike, and redirects if the result is a 404, thrown or returned:
+
+```javascript
+import {isHTTPError} from '@b9g/http-errors';
+
+router.use(async function* (request) {
+  try {
+    const response = yield request;
+    if (response.status !== 404) return response;
+    // A returned 404: redirect if the request matches
+    return toNew(request) ?? response;
+  } catch (error) {
+    // A thrown 404: the same, or else pass the error on
+    const redirected =
+      isHTTPError(error) && error.status === 404 && toNew(request);
+    if (!redirected) throw error;
+    return redirected;
+  }
+});
+```
+
+The middleware written out by hand differs from the registered redirect in two ways: it is not included in `router.toJSON()`, and it is not covered by the loop check below.
+
+```javascript
+// /docs/intro is served by its route; every other /docs/* page redirects
+router.redirect('/docs/:page', '/guides/:page', {fallback: true});
+router.route('/docs/intro').get(handler);
+```
+
+The router does not send a request around a loop of its own redirects. Before it redirects, it follows its redirects from the target, and if they lead back to a URL already visited, as with `/a` to `/b` and `/b` to `/a`, it logs an error and carries on as if the redirect were not there, which usually means a 404. It only sees redirects declared this way: one returned by a handler, by other middleware or by another server is not followed.
+
+### Serialization
+
+`router.toJSON()` returns the router's routes and redirects as plain data, and `Router.fromJSON()` rebuilds a router from it, for example in the browser. Handlers and other middleware are never serialized.
+
+```javascript
+// Server
+const data = JSON.stringify(router);
+
+// Client
+const client = Router.fromJSON(data);
+client.match('/posts/42');            // {params: {id: '42'}, methods: ['GET']}
+await client.handle(request);         // the same redirect the server would send, or a 404
+```
+
+The rebuilt router is match-only: it knows which route matches a URL but has no handlers to run. A fallback redirect therefore fires on it only when no route matches, because it cannot tell whether a matching route's handler would answer 404.
+
+The serialized data lists every route's pattern and name. To keep a route out of it, pass `serialize: false` to the route, or to `mount()` to leave out all of a subrouter's routes and redirects:
+
+```javascript
+router.route('/debug/:id', {serialize: false}).get(handler);
+router.mount('/admin', adminRouter, {serialize: false});
+```
+
+These still work on the server. A client router does not know they exist, so it should send any URL it cannot match to the server. This does not replace access control.
+
+##### `resolve(url, method?): Resolution | null`
+
+`router.resolve()` says what the routes and redirects make of a URL, without running any handler or middleware. It returns `{redirect: {location, status}}`, `{route}` with the same value as `match()`, or `null` when the router has nothing for the URL. `method` defaults to `GET`. On a router from `fromJSON()` it agrees with `handle()`.
+
+```javascript
+client.resolve('https://example.com/old/42');   // {redirect: {location: 'https://example.com/new/42', status: 301}}
+client.resolve('https://example.com/posts/42'); // {route: {params: {id: '42'}, methods: ['GET'], pattern: '/posts/:id'}}
+client.resolve('https://example.com/nope');     // null
+```
+
+### Client-side navigation
+
+`router.connect()` connects a router to the browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API). A navigation becomes a request that the router answers, in the browser, with the same middleware model as on the server.
+
+```javascript
+import {Router} from '@b9g/router';
+
+const router = Router.fromJSON(routes); // the server's JSON.stringify(router)
+
+// Middleware runs in the browser, around each navigation's request
+router.use((request) => {
+  request.headers.set('X-Requested-With', 'router');
+});
+
+const disconnect = router.connect(window.navigation, async (response, {url, route, load}) => {
+  if (!response.ok) {
+    // Nothing to render: load the server's own page for this URL
+    return load();
+  }
+  render(route.name, route.params, await response.text());
+});
+```
+
+##### `connect(navigation, render): () => void`
+
+For each navigation, the router decides what to do:
+
+- **A route matches:** the router makes a `Request` for the URL, with the form data of a form submission as a POST, and handles it as `handle()` would. Its middleware runs. A route with no handler of its own, as every route from `fromJSON()` is, is sent on to the server with `fetch`. `render` is then called with the response.
+- **A redirect applies:** the navigation starts over at the redirect's target, without a request and without leaving a history entry for the URL that redirected.
+- **Anything else is left to the browser,** which loads the page from the server as usual: other origins, downloads, hash changes, reloads, and any URL the router has no route or redirect for, including routes declared with `serialize: false`.
+
+A redirect can also come back with the response: one the server sends, which `fetch` follows, or a redirect response returned by the router's own middleware or handlers. `render` then gets the final `url`, the route that matches it, and the response already fetched for it, so the target is not requested twice. If the redirect leads somewhere the router has no route for, the browser loads it.
+
+When the URL changes depends on the browser:
+
+- **With [precommit handlers](https://developer.mozilla.org/en-US/docs/Web/API/NavigateEvent/intercept),** the URL changes once the response is in, so a redirect never shows the URL it came from.
+- **Without them, and for back and forward in every browser,** the URL changes first, then the request is made. A redirect replaces the history entry, so the URL it came from shows only until the response arrives.
+
+In both cases:
+
+- **`render` always gets a response.** Errors become error responses, as in `handle()`, a failed `fetch` included. Call `load()` to load the URL from the server as a whole document instead, for an error or a response that is not HTML. It is a GET, even where the navigation was a form POST.
+- **A superseded navigation is dropped.** If another navigation starts before the response is in, `render` is not called for the first.
+
+The second argument to `render` has `url`, `route` (`name`, `params`, `pattern`), the `request` that was answered, a `signal` that aborts if the navigation is superseded, the navigate `event`, and `load()`.
+
+`connect()` returns a function that disconnects. It does not call `render` for the page's first load, which the server has already rendered.
+
+To answer a route in the browser without the server, give it a handler on the client router. To change how requests reach the server, add middleware: one that returns a response answers in place of `fetch`.
+
+**Browser support.** There is no History API fallback. `window.navigation` is `undefined` in a browser without the Navigation API; `connect()` then does nothing and every navigation is an ordinary page load. To get client-side navigation there, pass a polyfill's object instead.
+
 ### Context Object
 
 Handler and middleware functions receive a context object:
@@ -163,9 +311,8 @@ Handler and middleware functions receive a context object:
 Middleware can extend context with custom properties:
 
 ```javascript
-router.use(async function* (request, context) {
+router.use(async (request, context) => {
   context.user = await authenticate(request);
-  return yield request;
 });
 ```
 
@@ -198,12 +345,11 @@ router.route('/api/posts')
 const router = new Router();
 
 // Add user to context
-router.use(async function* (request, context) {
+router.use(async (request, context) => {
   const token = request.headers.get('Authorization')?.replace('Bearer ', '');
   if (token) {
     context.user = await verifyToken(token);
   }
-  return yield request;
 });
 
 // Protected route
@@ -337,7 +483,7 @@ interface CORSOptions {
 
 #### `trailingSlash(mode: TrailingSlashMode)`
 
-Normalizes URL trailing slashes via 301 redirect.
+Normalizes URL trailing slashes via 301 redirect. It is a fallback redirect: it only redirects when the request as written would be a 404, wherever you declare it.
 
 ```typescript
 type TrailingSlashMode = "strip" | "add";
