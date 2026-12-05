@@ -277,10 +277,15 @@ For each navigation, the router decides what to do:
 - **A redirect applies:** the navigation starts over at the redirect's target, without a request and without leaving a history entry for the URL that redirected.
 - **Anything else is left to the browser,** which loads the page from the server as usual: other origins, downloads, hash changes, reloads, and any URL the router has no route or redirect for, including routes declared with `serialize: false`.
 
-The URL changes once the response is in, and then `render` runs. So:
+A redirect can also come back with the response: one the server sends, which `fetch` follows, or a redirect response returned by the router's own middleware or handlers. `render` then gets the final `url`, the route that matches it, and the response already fetched for it, so the target is not requested twice. If the redirect leads somewhere the router has no route for, the browser loads it.
 
-- **A redirect never shows the URL it came from.** That holds for a redirect the server sends, which `fetch` follows, and for a redirect response returned by the router's own middleware or handlers. `render` gets the final `url`, the route that matches it, and the response already fetched for it. If the redirect leads somewhere the router has no route for, the browser loads it.
-- **Back and forward are the exception.** The browser has changed the URL before the request is made. A redirect then replaces the history entry it landed on.
+When the URL changes depends on the browser:
+
+- **With [precommit handlers](https://developer.mozilla.org/en-US/docs/Web/API/NavigateEvent/intercept),** the URL changes once the response is in, so a redirect never shows the URL it came from.
+- **Without them, and for back and forward in every browser,** the URL changes first, then the request is made. A redirect replaces the history entry, so the URL it came from shows only until the response arrives.
+
+In both cases:
+
 - **`render` always gets a response.** Errors become error responses, as in `handle()`, a failed `fetch` included. Call `load()` to load the URL from the server as a whole document instead, for an error or a response that is not HTML. It is a GET, even where the navigation was a form POST.
 - **A superseded navigation is dropped.** If another navigation starts before the response is in, `render` is not called for the first.
 
@@ -291,8 +296,6 @@ The second argument to `render` has `url`, `route` (`name`, `params`, `pattern`)
 To answer a route in the browser without the server, give it a handler on the client router. To change how requests reach the server, add middleware: one that returns a response answers in place of `fetch`.
 
 **Browser support.** There is no History API fallback. `window.navigation` is `undefined` in a browser without the Navigation API; `connect()` then does nothing and every navigation is an ordinary page load. To get client-side navigation there, pass a polyfill's object instead.
-
-Holding the URL back until the response is in uses a [precommit handler](https://developer.mozilla.org/en-US/docs/Web/API/NavigateEvent/intercept) where the browser has one. Where it does not, the router cancels the navigation and starts it again once the response is in. The result is the same, except that the browser shows no loading indicator in the meantime, and the promises of a `navigation.navigate()` call that started it reject.
 
 ### Context Object
 

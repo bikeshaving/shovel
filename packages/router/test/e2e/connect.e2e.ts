@@ -33,8 +33,8 @@ let documents: string[] = [];
 let script = "";
 
 /**
- * `held` is false to tell the page not to use precommit handlers, so that
- * the path for browsers without them runs in browsers that have them.
+ * `held` is false to tell the page to hide the browser's precommit handlers,
+ * so that what a browser without them does runs in browsers that have them.
  */
 function makeRouter(held: boolean): Router {
 	const router = new Router();
@@ -229,8 +229,10 @@ for (const {name, held} of modes) {
 			expect(await sameDocument(page)).toBe(true);
 			expect(documents).toEqual([]);
 			expect(await handled(page)).toEqual(["/posts/1"]);
-			// The request was made before the URL changed
-			expect(await loads(page)).toEqual(["GET /posts/1 from /"]);
+			// With precommit handlers the request is made before the URL changes
+			expect(await loads(page)).toEqual([
+				`GET /posts/1 from ${held ? "/" : "/posts/1"}`,
+			]);
 			expect(await entries(page)).toEqual(["/", "/posts/1"]);
 		});
 
@@ -242,7 +244,9 @@ for (const {name, held} of modes) {
 			expect(await sameDocument(page)).toBe(true);
 			expect(documents).toEqual([]);
 			expect(await handled(page)).toEqual(["/posts/7?x=1"]);
-			expect(await loads(page)).toEqual(["GET /posts/7?x=1 from /"]);
+			expect(await loads(page)).toEqual([
+				`GET /posts/7?x=1 from ${held ? "/" : "/posts/7"}`,
+			]);
 			expect(await entries(page)).toEqual(["/", "/posts/7"]);
 		});
 
@@ -281,7 +285,9 @@ for (const {name, held} of modes) {
 
 			expect(await sameDocument(page)).toBe(true);
 			// One request, which followed the redirect, and one render
-			expect(await loads(page)).toEqual(["GET /gate from /"]);
+			expect(await loads(page)).toEqual([
+				`GET /gate from ${held ? "/" : "/gate"}`,
+			]);
 			expect(await handled(page)).toEqual(["/posts/1"]);
 			expect(documents).toEqual([]);
 			// /gate never gets a history entry
@@ -294,7 +300,9 @@ for (const {name, held} of modes) {
 			await waitForView(page, "post: post 5");
 
 			expect(await sameDocument(page)).toBe(true);
-			expect(await loads(page)).toEqual(["POST /posts/5 from /"]);
+			expect(await loads(page)).toEqual([
+				`POST /posts/5 from ${held ? "/" : "/posts/5"}`,
+			]);
 			expect(await handled(page)).toEqual(["/posts/5?saved=hello"]);
 			expect(await entries(page)).toEqual(["/", "/posts/5"]);
 		});
@@ -305,10 +313,11 @@ for (const {name, held} of modes) {
 			await waitForView(page, "post: post 3");
 
 			expect(await sameDocument(page)).toBe(true);
-			expect(await loads(page)).toEqual([
-				"GET /shortcut from /",
-				"GET /posts/3 from /",
-			]);
+			expect(await loads(page)).toEqual(
+				held
+					? ["GET /shortcut from /", "GET /posts/3 from /"]
+					: ["GET /shortcut from /shortcut", "GET /posts/3 from /posts/3"],
+			);
 			expect(await entries(page)).toEqual(["/", "/posts/3"]);
 		});
 

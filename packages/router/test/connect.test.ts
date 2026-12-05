@@ -312,14 +312,13 @@ describe("router.connect()", () => {
 		expect(requests).toEqual(["GET /posts/42?draft=1"]);
 	});
 
-	test("without one, the navigation is cancelled and started again", async () => {
+	test("without one, the URL commits first", async () => {
 		const {navigation, requests} = setup(false);
 		navigation.dispatch("/posts/42?draft=1");
-		expect(navigation.current).toBe(origin + "/");
+		expect(navigation.current).toBe(origin + "/posts/42?draft=1");
 		await navigation.settle();
 
 		expect(navigation.log).toEqual([
-			"push /posts/42?draft=1 cancelled",
 			"push /posts/42?draft=1 intercepted",
 			"render /posts/42?draft=1 post 200 GET /posts/42",
 		]);
@@ -328,7 +327,7 @@ describe("router.connect()", () => {
 
 	for (const precommit of [true, false]) {
 		const mode = precommit ? "precommit" : "no precommit";
-		const first = precommit ? "held" : "cancelled";
+		const first = precommit ? "held" : "intercepted";
 
 		describe(mode, () => {
 			test("leaves what the router has no answer for to the browser", async () => {
@@ -366,11 +365,9 @@ describe("router.connect()", () => {
 				).toEqual([
 					"push /old/7?x=1 cancelled",
 					`push /posts/7?x=1 ${first}`,
-					...(precommit ? [] : ["push /posts/7?x=1 intercepted"]),
 					"render /posts/7?x=1 post 200 GET /posts/7",
 					"push /posts/8/ cancelled",
 					`push /posts/8 ${first}`,
-					...(precommit ? [] : ["push /posts/8 intercepted"]),
 					"render /posts/8 post 200 GET /posts/8",
 				]);
 				expect(requests).toEqual(["GET /posts/7?x=1", "GET /posts/8"]);
@@ -407,13 +404,30 @@ describe("router.connect()", () => {
 								"render /posts/1 post 200 GET /posts/1",
 							]
 						: [
-								"push /gate cancelled",
-								"push /posts/1 intercepted",
+								"push /gate intercepted",
+								"replace /posts/1 intercepted",
 								"render /posts/1 post 200 GET /posts/1",
 							],
 				);
 				expect(requests).toEqual(["GET /gate", "GET /posts/1"]);
 				expect(navigation.current).toBe(origin + "/posts/1");
+			});
+
+			test("the request behind a redirected response is not aborted", async () => {
+				// Its body is still to be read when the response is rendered
+				const server = makeServer();
+				const navigation = new FakeNavigation();
+				const aborted: boolean[] = [];
+				listen(
+					Router.fromJSON(JSON.stringify(server)),
+					(_response, nav) => {
+						aborted.push(nav.request.signal.aborted);
+					},
+					{navigation, precommit, fetch: fetchFrom(server)},
+				);
+				navigation.dispatch("/gate");
+				await navigation.settle();
+				expect(aborted).toEqual([false]);
 			});
 
 			test("a form POST is sent with its data, and its redirect followed", async () => {
@@ -438,7 +452,9 @@ describe("router.connect()", () => {
 				navigation.dispatch("/exit");
 				await navigation.settle();
 
-				expect(navigation.log).toContain("push /secret browser");
+				expect(navigation.log).toContain(
+					precommit ? "push /secret browser" : "replace /secret browser",
+				);
 				expect(navigation.log.some((line) => line.startsWith("render"))).toBe(
 					false,
 				);
@@ -578,7 +594,6 @@ describe("router.connect()", () => {
 					"render /posts/1 post 200 GET /posts/1",
 					"traverse /old/2 browser",
 					`replace /posts/2 ${first}`,
-					...(precommit ? [] : ["replace /posts/2 intercepted"]),
 					"render /posts/2 post 200 GET /posts/2",
 				]);
 				expect(requests).toEqual([
@@ -598,7 +613,7 @@ describe("router.connect()", () => {
 		navigation.dispatch("/posts/2");
 		await navigation.settle();
 		expect(navigation.log).toEqual([
-			"push /posts/1 cancelled",
+			"push /posts/1 intercepted",
 			"push /posts/2 browser",
 		]);
 

@@ -1484,9 +1484,10 @@ export class Router {
 	 * router from Router.fromJSON(), is sent on to the server with fetch.
 	 * `render` is then called with the response.
 	 *
-	 * The URL changes once the response is in, so a redirect never shows the
-	 * URL it came from. Back and forward are the exception: the browser has
-	 * changed the URL before the request is made.
+	 * Where the browser has precommit handlers, the URL changes once the
+	 * response is in, so a redirect never shows the URL it came from. In a
+	 * browser without them, and for back and forward in every browser, the
+	 * URL changes first and a redirect replaces the history entry.
 	 *
 	 * The router's own redirects are applied without a request. The browser
 	 * handles everything else as usual: other origins, downloads, hash
@@ -1505,14 +1506,15 @@ export class Router {
 			return () => {};
 		}
 		const forward = (request: Request) => fetch(request);
-		// Without precommit handlers a navigation is cancelled and started
-		// again once its response is in, which comes to the same thing
+		// A precommit handler holds the URL back until the response is in.
+		// A browser without them changes the URL first.
 		const precommit = "NavigationPrecommitController" in globalThis;
 
-		/** Responses whose navigations were started again to commit, by `info` */
+		/**
+		 * Responses that turned out to belong to another URL, by the `info` of
+		 * the navigation started to show them there
+		 */
 		const restarted = new WeakMap<object, LoadedNavigation>();
-		/** The request of a cancelled navigation that has yet to be started again */
-		let waiting: AbortController | null = null;
 
 		/**
 		 * Answer a navigation: a response to show, or a URL to go to instead.
@@ -1574,20 +1576,13 @@ export class Router {
 		};
 
 		/** Start a navigation for a response that is already in */
-		const restart = (loaded: LoadedNavigation, history: string): void => {
+		const restart = (loaded: LoadedNavigation): void => {
 			const info = {};
 			restarted.set(info, loaded);
-			navigation.navigate(loaded.url.href, {history, info});
+			navigation.navigate(loaded.url.href, {history: "replace", info});
 		};
 
 		const onNavigate = (event: NavigateEventLike): void => {
-			if (event.downloadRequest !== null) {
-				return;
-			}
-			// Any other navigation supersedes one still waiting on its response
-			waiting?.abort();
-			waiting = null;
-
 			const loaded =
 				typeof event.info === "object" && event.info !== null
 					? restarted.get(event.info)
@@ -1603,6 +1598,7 @@ export class Router {
 			if (
 				!event.canIntercept ||
 				event.hashChange ||
+				event.downloadRequest !== null ||
 				// A reload asks for the document again, scripts and styles included
 				event.navigationType === "reload"
 			) {
@@ -1630,29 +1626,13 @@ export class Router {
 				return;
 			}
 
-			// A back or forward cannot be held or started again, so its URL
-			// changes first and a redirect replaces the entry it landed on.
-			if (event.navigationType === "traverse" || !event.cancelable) {
-				event.intercept({
-					handler: async () => {
-						const result = await load(url, route, event, event.signal);
-						if (event.signal.aborted) {
-							return;
-						}
-						if (typeof result === "string") {
-							navigation.navigate(result, {history: "replace"});
-						} else if (result.url !== url) {
-							restart(result, "replace");
-						} else {
-							await show(result, event);
-						}
-					},
-				});
-				return;
-			}
-
-			const history = event.navigationType === "replace" ? "replace" : "auto";
-			if (precommit) {
+			// A back or forward cannot be held, so it takes the second path too
+			if (
+				precommit &&
+				event.cancelable &&
+				event.navigationType !== "traverse"
+			) {
+				const history = event.navigationType === "replace" ? "replace" : "auto";
 				let result: LoadedNavigation | undefined;
 				event.intercept({
 					precommitHandler: async (controller) => {
@@ -1679,35 +1659,33 @@ export class Router {
 				return;
 			}
 
-			// No precommit handler: cancel, and navigate once the response is in
-			event.preventDefault();
-			const controller = new AbortController();
-			waiting = controller;
-			load(url, route, event, controller.signal)
-				.then((result) => {
-					if (controller.signal.aborted) {
+			// The URL changes first, and a redirect replaces the entry it made
+			event.intercept({
+				handler: async () => {
+					// The request has a signal of its own, which follows this
+					// navigation's: starting again for a redirect aborts this
+					// navigation, and must not abort the response it is to show.
+					const controller = new AbortController();
+					const abort = () => controller.abort();
+					event.signal.addEventListener("abort", abort);
+					const result = await load(url, route, event, controller.signal);
+					if (event.signal.aborted) {
 						return;
 					}
-					waiting = null;
 					if (typeof result === "string") {
-						navigation.navigate(result, {history});
+						navigation.navigate(result, {history: "replace"});
+					} else if (result.url !== url) {
+						event.signal.removeEventListener("abort", abort);
+						restart(result);
 					} else {
-						restart(result, history);
+						await show(result, event);
 					}
-				})
-				.catch((error) => {
-					(
-						globalThis as {reportError?: (error: unknown) => void}
-					).reportError?.(error);
-				});
+				},
+			});
 		};
 
 		navigation.addEventListener("navigate", onNavigate);
-		return () => {
-			navigation.removeEventListener("navigate", onNavigate);
-			waiting?.abort();
-			waiting = null;
-		};
+		return () => navigation.removeEventListener("navigate", onNavigate);
 	}
 
 	/**
