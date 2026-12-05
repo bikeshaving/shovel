@@ -4,6 +4,10 @@ All notable changes to Shovel will be documented in this file.
 
 ## Unreleased
 
+### Breaking Changes
+
+- **`@b9g/assets/global.d.ts` is removed** — the file of ambient declarations that typed `*.css`, `*.svg` and other imports as URL strings is no longer published. Ambient declarations are global to a program, so they belong in the application: declare the file types you import in your own project, or with TypeScript 7.1+ use the single `with {type: "asset"}` declaration below. The file's catch-all `declare module "*"` also mistyped every attributed import under TypeScript 7.1, such as `with {type: "json"}`. See [Assets reference](docs/reference/assets.md#typescript).
+
 ### Features
 
 - **`type: "asset"` import attribute** — `import client from "./client.ts" with {type: "asset", assetBase: "/assets/"}` marks an asset import. With TypeScript 7.1+, one ambient declaration in your project, `declare module "*" with {type: "asset"} { const url: string; export default url; }`, types every such import as a URL string, including `.ts` entry points that TypeScript otherwise typed as the module's own exports. Imports with only `assetBase` keep working as before; `type: "asset"` without `assetBase` is a build error. `create-shovel` templates now emit `type: "asset"`. See [Assets reference](docs/reference/assets.md#typescript).

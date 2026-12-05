@@ -61,10 +61,18 @@ Any import with `type: "asset"` is then typed as `string`, whatever the file, in
 
 Notes:
 
-- TypeScript versions before 7.1 report a syntax error for this declaration, so only add the file once your project uses TypeScript 7.1+. Until then, `// @ts-expect-error` above a `.ts` asset import keeps the type checker quiet.
+- TypeScript versions before 7.1 report a syntax error for this declaration, so only add the file once your project uses TypeScript 7.1+. Until then, declare the file types you import by extension, and put `// @ts-expect-error` above a `.ts` asset import, which an extension cannot cover:
+
+  ```typescript
+  declare module "*.css" {
+    const url: string;
+    export default url;
+  }
+  ```
 - `type: "css"` imports are not covered by this declaration.
 - Glob imports (`"./public/**/*"`) return an object mapping paths to URLs, but the declaration types them as `string` if they carry `type: "asset"`. Leave `type: "asset"` off glob imports.
-- An ambient `declare module "*"` without attributes (such as the fallback in `@b9g/assets/global.d.ts`) also matches every import that has attributes under TypeScript 7.1, including `with { type: "json" }`, and types it with that declaration.
+- Do not declare `declare module "*"` without attributes. Under TypeScript 7.1 it also matches every import that has attributes, including `with { type: "json" }`, and types it with that declaration.
+- Shovel's packages do not ship these declarations. They are global to your program, so they belong in your project, where you can change them.
 
 ---
 
