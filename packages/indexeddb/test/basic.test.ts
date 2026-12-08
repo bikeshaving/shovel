@@ -1,5 +1,5 @@
 import {describe, expect, it, beforeEach} from "bun:test";
-import {IDBFactory} from "../src/factory.js";
+import {IDBFactory} from "../src/internal/factory.js";
 import {MemoryBackend} from "../src/memory.js";
 
 let factory: IDBFactory;
@@ -401,5 +401,77 @@ describe("autoIncrement", () => {
 			};
 			req.onerror = () => reject(req.error);
 		});
+	});
+});
+
+describe("stored values", () => {
+	function settle(request: any): Promise<any> {
+		return new Promise((resolve, reject) => {
+			request.onsuccess = () => resolve(request.result);
+			request.onerror = () => reject(request.error);
+		});
+	}
+
+	it("a value read back is the caller's own copy", async () => {
+		const db = await openDB("test", 1, (db) => {
+			db.createObjectStore("store");
+		});
+		const original = {list: [1]};
+		const store = db.transaction("store", "readwrite").objectStore("store");
+		await settle(store.put(original, "k"));
+		// Changing what was passed in, or what comes back, leaves the record alone
+		original.list.push(2);
+		const first = await settle(store.get("k"));
+		first.list.push(3);
+		const second = await settle(store.get("k"));
+		expect(second).toEqual({list: [1]});
+		expect(second).not.toBe(first);
+	});
+
+	it("keeps types that JSON would lose", async () => {
+		const db = await openDB("test", 1, (db) => {
+			db.createObjectStore("store");
+		});
+		const store = db.transaction("store", "readwrite").objectStore("store");
+		await settle(
+			store.put(
+				{
+					when: new Date(5),
+					bytes: new Uint8Array([1, 2, 3]),
+					seen: new Map([["a", new Set([1])]]),
+					big: 10n,
+					nothing: undefined,
+				},
+				"k",
+			),
+		);
+		const value = await settle(store.get("k"));
+		expect(value.when).toEqual(new Date(5));
+		expect(value.bytes).toEqual(new Uint8Array([1, 2, 3]));
+		expect(value.seen.get("a").has(1)).toBe(true);
+		expect(value.big).toBe(10n);
+		expect("nothing" in value).toBe(true);
+	});
+
+	it("a cursor reads null and undefined values", async () => {
+		const db = await openDB("test", 1, (db) => {
+			db.createObjectStore("store");
+		});
+		const store = db.transaction("store", "readwrite").objectStore("store");
+		await settle(store.put(null, 1));
+		await settle(store.put(undefined, 2));
+		await settle(store.put("last", 3));
+		const seen: unknown[] = [];
+		await new Promise<void>((resolve, reject) => {
+			const request = store.openCursor();
+			request.onerror = () => reject(request.error);
+			request.onsuccess = () => {
+				const cursor = request.result;
+				if (!cursor) return resolve();
+				seen.push(cursor.value);
+				cursor.continue();
+			};
+		});
+		expect(seen).toEqual([null, undefined, "last"]);
 	});
 });

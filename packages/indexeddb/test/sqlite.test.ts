@@ -1,5 +1,5 @@
 import {describe, expect, it, beforeEach, afterEach} from "bun:test";
-import {IDBFactory} from "../src/factory.js";
+import {IDBFactory} from "../src/internal/factory.js";
 import {SQLiteBackend} from "../src/sqlite.js";
 import {mkdirSync, rmSync} from "node:fs";
 import {join} from "node:path";

@@ -363,7 +363,13 @@ export class IDBFactory {
 		// Open the backend connection (does NOT set version yet)
 		const connection = await this.#backend.open(name, requestedVersion);
 		const scheduler = this.#getScheduler(name);
-		const db = new IDBDatabase(name, requestedVersion, connection, scheduler);
+		const db = new IDBDatabase(
+			name,
+			requestedVersion,
+			connection,
+			this.#backend.codec,
+			scheduler,
+		);
 
 		// Track connection for blocking checks
 		this.#registerConnection(name, db);

@@ -21,9 +21,17 @@ export type TransactionMode = "readonly" | "readwrite" | "versionchange";
 export type EncodedKey = Uint8Array;
 
 /** A stored record with its primary key and serialized value */
+/**
+ * A value as the backend stores it. What it is belongs to the backend's
+ * codec: bytes for a backend that writes to disk, a clone for one that keeps
+ * values in memory. The API layer never looks inside it.
+ */
+export type StoredValue = unknown;
+
+/** A stored record with its primary key and stored value */
 export interface StoredRecord {
 	key: EncodedKey;
-	value: Uint8Array;
+	value: StoredValue;
 }
 
 /** Specification for a key range query */

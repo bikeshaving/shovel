@@ -15,6 +15,7 @@ import {
 	kActive,
 	kFinished,
 	kBackendTx,
+	kCodec,
 	kScope,
 	kExecuteRequest,
 	kAbortWithError,
@@ -35,7 +36,6 @@ import {
 	extractRawValueAtKeyPath,
 	injectKeyIntoValue,
 } from "./key.js";
-import {encodeValue, decodeValue} from "./structured-clone.js";
 import {
 	DataError,
 	ReadOnlyError,
@@ -43,7 +43,7 @@ import {
 	TransactionInactiveError,
 } from "./errors.js";
 import {makeDOMStringList} from "./types.js";
-import type {ObjectStoreMeta, KeyRangeSpec} from "./types.js";
+import type {ObjectStoreMeta, KeyRangeSpec, StoredValue} from "./types.js";
 
 /**
  * Web IDL [EnforceRange] unsigned long validation for count parameters.
@@ -307,11 +307,15 @@ export class IDBObjectStore {
 		return this.#transaction[kExecuteRequest](request, (tx) => {
 			if (query instanceof IDBKeyRange) {
 				const results = tx.getAll(this.name, query[kToSpec](), 1);
-				return results.length > 0 ? decodeValue(results[0].value) : undefined;
+				return results.length > 0
+					? this.#transaction[kCodec].decode(results[0].value)
+					: undefined;
 			}
 			const encoded = encodeKey(validateKey(query));
 			const record = tx.get(this.name, encoded);
-			return record ? decodeValue(record.value) : undefined;
+			return record
+				? this.#transaction[kCodec].decode(record.value)
+				: undefined;
 		});
 	}
 
@@ -365,14 +369,14 @@ export class IDBObjectStore {
 				const cursor = tx.openCursor(this.name, range, direction);
 				if (cursor) {
 					do {
-						results.push(decodeValue(cursor.value));
+						results.push(this.#transaction[kCodec].decode(cursor.value));
 						if (cnt !== undefined && results.length >= cnt) break;
 					} while (cursor.continue());
 				}
 				return results;
 			}
 			const records = tx.getAll(this.name, range, cnt);
-			return records.map((r) => decodeValue(r.value));
+			return records.map((r) => this.#transaction[kCodec].decode(r.value));
 		});
 	}
 
@@ -432,7 +436,7 @@ export class IDBObjectStore {
 							makeIDBRecord(
 								decodeKey(cursor.key),
 								decodeKey(cursor.key),
-								decodeValue(cursor.value),
+								this.#transaction[kCodec].decode(cursor.value),
 							),
 						);
 						if (count !== undefined && results.length >= count) break;
@@ -442,7 +446,11 @@ export class IDBObjectStore {
 			}
 			const records = tx.getAll(this.name, range, count);
 			return records.map((r) =>
-				makeIDBRecord(decodeKey(r.key), decodeKey(r.key), decodeValue(r.value)),
+				makeIDBRecord(
+					decodeKey(r.key),
+					decodeKey(r.key),
+					this.#transaction[kCodec].decode(r.value),
+				),
 			);
 		});
 	}
@@ -770,7 +778,7 @@ export class IDBObjectStore {
 		value: any,
 		key: IDBValidKey | undefined,
 		tx: any,
-	): {encodedKey: Uint8Array; encodedValue: Uint8Array} {
+	): {encodedKey: Uint8Array; encodedValue: StoredValue} {
 		let resolvedKey: IDBValidKey;
 
 		if (this.keyPath !== null) {
@@ -816,7 +824,7 @@ export class IDBObjectStore {
 
 		return {
 			encodedKey: encodeKey(resolvedKey),
-			encodedValue: encodeValue(value),
+			encodedValue: this.#transaction[kCodec].encode(value),
 		};
 	}
 

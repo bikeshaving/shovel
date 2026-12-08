@@ -1,5 +1,5 @@
 import {describe, expect, it, beforeEach} from "bun:test";
-import {IDBFactory} from "../src/factory.js";
+import {IDBFactory} from "../src/internal/factory.js";
 import {MemoryBackend} from "../src/memory.js";
 
 let factory: IDBFactory;

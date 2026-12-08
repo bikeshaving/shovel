@@ -2,7 +2,7 @@
  * IDBDatabase implementation.
  */
 
-import type {IDBBackendConnection} from "./backend.js";
+import type {IDBBackendConnection, IDBValueCodec} from "./backend.js";
 import {IDBTransaction} from "./transaction.js";
 import {IDBObjectStore} from "./object-store.js";
 import {SafeEventTarget} from "./event-target.js";
@@ -12,6 +12,7 @@ import type {ObjectStoreMeta, TransactionMode} from "./types.js";
 import type {TransactionScheduler} from "./scheduler.js";
 import {
 	kUpgradeTx,
+	kCodec,
 	kConnection,
 	kClosed,
 	kFinishClose,
@@ -99,16 +100,21 @@ export class IDBDatabase extends SafeEventTarget {
 	/** @internal - the running versionchange transaction, if any */
 	[kUpgradeTx]: IDBTransaction | null;
 
+	/** @internal - how the backend stores values */
+	[kCodec]: IDBValueCodec;
+
 	constructor(
 		name: string,
 		version: number,
 		connection: IDBBackendConnection,
+		codec: IDBValueCodec,
 		scheduler: TransactionScheduler | null = null,
 	) {
 		super();
 		this.name = name;
 		this.#version = version;
 		this.#connection = connection;
+		this[kCodec] = codec;
 		this.#scheduler = scheduler;
 		this.#closed = false;
 		this[kUpgradeTx] = null;

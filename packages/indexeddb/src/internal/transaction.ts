@@ -6,7 +6,7 @@
  * (via setTimeout) per the IDB spec.
  */
 
-import type {IDBBackendTransaction} from "./backend.js";
+import type {IDBBackendTransaction, IDBValueCodec} from "./backend.js";
 import {SafeEventTarget} from "./event-target.js";
 import {IDBRequest} from "./request.js";
 import {
@@ -21,6 +21,7 @@ import {
 	kScope,
 	kParent,
 	kBackendTx,
+	kCodec,
 	kOnDone,
 	kOnSyncAbort,
 	kStart,
@@ -171,6 +172,11 @@ export class IDBTransaction extends SafeEventTarget {
 
 	get error(): DOMException | null {
 		return this.#error;
+	}
+
+	/** @internal — how the backend stores values */
+	get [kCodec](): IDBValueCodec {
+		return this.#db[kCodec];
 	}
 
 	/** @internal — only access when the transaction has started (non-null) */

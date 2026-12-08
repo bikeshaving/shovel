@@ -7,13 +7,13 @@ import {IDBRequest} from "./request.js";
 import {IDBKeyRange} from "./key-range.js";
 import {IDBCursor, IDBCursorWithValue} from "./cursor.js";
 import {encodeKey, decodeKey, validateKey} from "./key.js";
-import {decodeValue} from "./structured-clone.js";
 import {IDBRecord, normalizeGetAllCount} from "./object-store.js";
 import {TransactionInactiveError, InvalidStateError} from "./errors.js";
 import type {IndexMeta, KeyRangeSpec} from "./types.js";
 import {
 	kActive,
 	kBackendTx,
+	kCodec,
 	kDeleted,
 	kExecuteRequest,
 	kIndexNames,
@@ -174,11 +174,15 @@ export class IDBIndex {
 					query[kToSpec](),
 					1,
 				);
-				return results.length > 0 ? decodeValue(results[0].value) : undefined;
+				return results.length > 0
+					? this.#transaction[kCodec].decode(results[0].value)
+					: undefined;
 			}
 			const encoded = encodeKey(validateKey(query));
 			const record = tx.indexGet(this.#storeName, this.name, encoded);
-			return record ? decodeValue(record.value) : undefined;
+			return record
+				? this.#transaction[kCodec].decode(record.value)
+				: undefined;
 		});
 	}
 
@@ -230,14 +234,14 @@ export class IDBIndex {
 				);
 				if (cursor) {
 					do {
-						results.push(decodeValue(cursor.value));
+						results.push(this.#transaction[kCodec].decode(cursor.value));
 						if (cnt !== undefined && results.length >= cnt) break;
 					} while (cursor.continue());
 				}
 				return results;
 			}
 			const records = tx.indexGetAll(this.#storeName, this.name, range, cnt);
-			return records.map((r) => decodeValue(r.value));
+			return records.map((r) => this.#transaction[kCodec].decode(r.value));
 		});
 	}
 
@@ -301,7 +305,9 @@ export class IDBIndex {
 						new IDBRecord(
 							decodeKey(cursor.key),
 							decodeKey(cursor.primaryKey),
-							record ? decodeValue(record.value) : undefined,
+							record
+								? this.#transaction[kCodec].decode(record.value)
+								: undefined,
 						),
 					);
 					if (count !== undefined && results.length >= count) break;

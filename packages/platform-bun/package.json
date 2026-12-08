@@ -23,6 +23,7 @@
     "@b9g/assets": "workspace:*",
     "@b9g/cache": "workspace:*",
     "@b9g/http-errors": "workspace:*",
+    "@b9g/indexeddb": "workspace:*",
     "@b9g/platform": "workspace:*",
     "@logtape/logtape": "^2.0.0"
   },

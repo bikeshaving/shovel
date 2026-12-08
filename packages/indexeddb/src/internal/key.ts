@@ -1,6 +1,11 @@
-import {types} from "node:util";
-
-const isProxy = types.isProxy;
+/**
+ * Proxies can only be told apart from their targets with the host's help.
+ * Node, Bun and workerd offer `util.types.isProxy`; a realm without it skips
+ * the check, and a proxied array or Date is then accepted as its target.
+ */
+const isProxy: (value: unknown) => boolean =
+	(globalThis as any).process?.getBuiltinModule?.("node:util")?.types
+		?.isProxy ?? (() => false);
 
 /**
  * IndexedDB key encoding/decoding/validation/comparison.
@@ -119,7 +124,7 @@ export function validateKey(value: unknown, seen?: Set<unknown>): IDBValidKey {
 	}
 	// Reject Proxy-wrapped values — the IDB spec operates on the internal
 	// [[Class]] of the object, which native implementations can inspect directly.
-	// In JS we use util.types.isProxy (available in Node/Bun) to detect them.
+	// In JS only the host can detect them; see isProxy above.
 	if (isProxy(value)) {
 		throw DataError("The parameter is not a valid key (proxy)");
 	}

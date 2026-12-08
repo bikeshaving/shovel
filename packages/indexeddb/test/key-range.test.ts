@@ -1,5 +1,5 @@
 import {describe, expect, it} from "bun:test";
-import {IDBKeyRange} from "../src/key-range.js";
+import {IDBKeyRange} from "../src/internal/key-range.js";
 
 describe("IDBKeyRange.only", () => {
 	it("includes only the exact key", () => {

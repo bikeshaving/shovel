@@ -33,6 +33,7 @@ export const kFinishClose = Symbol("finishClose");
 export const kScope = Symbol("scope");
 export const kParent = Symbol("parent");
 export const kBackendTx = Symbol("backendTx");
+export const kCodec = Symbol("codec");
 export const kOnDone = Symbol("onDone");
 export const kOnSyncAbort = Symbol("onSyncAbort");
 export const kStart = Symbol("start");

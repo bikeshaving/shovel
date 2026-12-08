@@ -1,5 +1,10 @@
 import {describe, expect, it} from "bun:test";
-import {encodeKey, decodeKey, compareKeys, validateKey} from "../src/key.js";
+import {
+	encodeKey,
+	decodeKey,
+	compareKeys,
+	validateKey,
+} from "../src/internal/key.js";
 
 describe("key validation", () => {
 	it("accepts numbers", () => {

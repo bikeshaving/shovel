@@ -10,9 +10,8 @@
  * Auto-detects bun:sqlite vs better-sqlite3 (both have compatible sync APIs).
  */
 
-import {encodeKey, validateKey, extractKeyFromValue} from "./key.js";
-import {decodeValue} from "./structured-clone.js";
-import {ConstraintError} from "./errors.js";
+import {encodeKey, validateKey, extractKeyFromValue} from "./internal/key.js";
+import {ConstraintError} from "./internal/errors.js";
 import type {
 	EncodedKey,
 	KeyRangeSpec,
@@ -21,16 +20,25 @@ import type {
 	DatabaseMeta,
 	CursorDirection,
 	StoredRecord,
-} from "./types.js";
+} from "./internal/types.js";
 import type {
 	IDBBackend,
 	IDBBackendConnection,
 	IDBBackendTransaction,
 	IDBBackendCursor,
-} from "./backend.js";
+	IDBValueCodec,
+} from "./internal/backend.js";
 
 import {mkdirSync, existsSync, unlinkSync, readdirSync} from "node:fs";
 import {join} from "node:path";
+import {serialize, deserialize} from "node:v8";
+
+/** Values go to disk in V8's serialization format, as BLOBs. */
+const sqliteCodec: IDBValueCodec = {
+	encode: (value) => serialize(value),
+	decode: (stored) => deserialize(stored as Uint8Array),
+};
+const decodeValue = sqliteCodec.decode;
 
 // ============================================================================
 // SQLite driver abstraction (bun:sqlite / better-sqlite3)
@@ -1380,6 +1388,7 @@ export class SQLiteBackend implements IDBBackend {
 	#handles: Map<string, SQLiteDB>;
 	#refcounts: Map<string, number>;
 	static MAX_HANDLES: number;
+	readonly codec: IDBValueCodec;
 
 	static {
 		SQLiteBackend.MAX_HANDLES = 50;
@@ -1387,6 +1396,7 @@ export class SQLiteBackend implements IDBBackend {
 
 	constructor(basePath: string) {
 		this.#basePath = basePath;
+		this.codec = sqliteCodec;
 		this.#handles = new Map();
 		this.#refcounts = new Map();
 		mkdirSync(basePath, {recursive: true});

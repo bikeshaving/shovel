@@ -13,6 +13,7 @@ import type {
 	DatabaseMeta,
 	CursorDirection,
 	StoredRecord,
+	StoredValue,
 } from "./types.js";
 
 /**
@@ -24,7 +25,7 @@ export interface IDBBackendCursor {
 	/** The current key (may differ from primaryKey for index cursors) */
 	readonly key: EncodedKey;
 	/** The current value */
-	readonly value: Uint8Array;
+	readonly value: StoredValue;
 	/** Advance to the next position. Returns false if exhausted. */
 	continue(): boolean;
 }
@@ -53,8 +54,8 @@ export interface IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): EncodedKey[];
-	put(storeName: string, key: EncodedKey, value: Uint8Array): void;
-	add(storeName: string, key: EncodedKey, value: Uint8Array): void;
+	put(storeName: string, key: EncodedKey, value: StoredValue): void;
+	add(storeName: string, key: EncodedKey, value: StoredValue): void;
 	delete(storeName: string, range: KeyRangeSpec): void;
 	clear(storeName: string): void;
 	count(storeName: string, range?: KeyRangeSpec): number;
@@ -141,7 +142,21 @@ export interface IDBBackendConnection {
 /**
  * The top-level backend factory.
  */
+/**
+ * Turns a value into what the backend stores, and back.
+ *
+ * `encode` is given a value the API layer has already cloned, and nothing
+ * else holds a reference to it. `decode` must return a fresh value each time,
+ * because the caller is free to mutate what it gets.
+ */
+export interface IDBValueCodec {
+	encode(value: unknown): StoredValue;
+	decode(stored: StoredValue): unknown;
+}
+
 export interface IDBBackend {
+	/** How this backend's values are stored. */
+	readonly codec: IDBValueCodec;
 	open(name: string, version: number): Promise<IDBBackendConnection>;
 	deleteDatabase(name: string): void;
 	databases(): Array<{name: string; version: number}>;

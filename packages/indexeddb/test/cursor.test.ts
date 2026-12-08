@@ -1,5 +1,5 @@
 import {describe, expect, it, beforeEach} from "bun:test";
-import {IDBFactory} from "../src/factory.js";
+import {IDBFactory} from "../src/internal/factory.js";
 import {MemoryBackend} from "../src/memory.js";
 
 let factory: IDBFactory;
@@ -96,7 +96,7 @@ describe("IDBObjectStore.openCursor", () => {
 			tx.onerror = () => reject(tx.error);
 		});
 
-		const {IDBKeyRange} = await import("../src/key-range.js");
+		const {IDBKeyRange} = await import("../src/internal/key-range.js");
 		const results: number[] = [];
 
 		await new Promise<void>((resolve, reject) => {

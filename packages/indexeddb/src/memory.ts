@@ -2,6 +2,9 @@
  * In-memory backend for IndexedDB.
  *
  * Stores everything in sorted arrays. Used for testing and as the default backend.
+ *
+ * Values are kept as structured clones, not bytes, so this backend needs
+ * nothing beyond `structuredClone()` and loads in any JavaScript realm.
  */
 
 import {
@@ -9,9 +12,8 @@ import {
 	encodeKey,
 	validateKey,
 	extractKeyFromValue,
-} from "./key.js";
-import {decodeValue} from "./structured-clone.js";
-import {ConstraintError, NotFoundError} from "./errors.js";
+} from "./internal/key.js";
+import {ConstraintError, NotFoundError} from "./internal/errors.js";
 import type {
 	EncodedKey,
 	KeyRangeSpec,
@@ -20,13 +22,15 @@ import type {
 	DatabaseMeta,
 	CursorDirection,
 	StoredRecord,
-} from "./types.js";
+	StoredValue,
+} from "./internal/types.js";
 import type {
 	IDBBackend,
 	IDBBackendConnection,
 	IDBBackendTransaction,
 	IDBBackendCursor,
-} from "./backend.js";
+	IDBValueCodec,
+} from "./internal/backend.js";
 
 /**
  * Extract a raw property value at a dot-path WITHOUT key validation.
@@ -49,7 +53,7 @@ function extractRawPropertyValue(value: unknown, path: string): unknown {
 
 interface SortedEntry {
 	key: Uint8Array;
-	value: Uint8Array;
+	value: StoredValue;
 }
 
 interface IndexEntry {
@@ -118,7 +122,8 @@ class MemoryStore {
 		const store = new MemoryStore({...this.meta});
 		store.data = this.data.map((e) => ({
 			key: new Uint8Array(e.key),
-			value: new Uint8Array(e.value),
+			// Stored values are never mutated, so snapshots can share them
+			value: e.value,
 		}));
 		store.autoIncrementCurrent = this.autoIncrementCurrent;
 		return store;
@@ -298,12 +303,12 @@ class MemoryTransaction implements IDBBackendTransaction {
 		return results;
 	}
 
-	put(storeName: string, key: EncodedKey, value: Uint8Array): void {
+	put(storeName: string, key: EncodedKey, value: StoredValue): void {
 		const store = this.#getStore(storeName);
 		const idx = binarySearch(store.data, key);
 
 		// Remove old index entries if updating
-		let oldEntry: {key: Uint8Array; value: Uint8Array} | null = null;
+		let oldEntry: {key: Uint8Array; value: StoredValue} | null = null;
 		if (
 			idx < store.data.length &&
 			compareKeys(store.data[idx].key, key) === 0
@@ -331,7 +336,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		}
 	}
 
-	add(storeName: string, key: EncodedKey, value: Uint8Array): void {
+	add(storeName: string, key: EncodedKey, value: StoredValue): void {
 		const store = this.#getStore(storeName);
 		const idx = binarySearch(store.data, key);
 		if (
@@ -645,7 +650,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 	#addToAllIndexes(
 		storeName: string,
 		primaryKey: Uint8Array,
-		value: Uint8Array,
+		value: StoredValue,
 	): void {
 		// Atomic across indexes: if a later unique index throws ConstraintError
 		// after earlier indexes were mutated, roll those back so no phantom
@@ -674,16 +679,11 @@ class MemoryTransaction implements IDBBackendTransaction {
 	#addToIndex(
 		idx: MemoryIndex,
 		primaryKey: Uint8Array,
-		value: Uint8Array,
+		value: StoredValue,
 		meta: IndexMeta,
 	): void {
-		// Decode the value to extract the index key
-		let decodedValue: unknown;
-		try {
-			decodedValue = decodeValue(value);
-		} catch (_error) {
-			return; // Can't extract key — skip
-		}
+		// Key extraction only reads the stored value
+		const decodedValue = value;
 
 		let indexKeys: Uint8Array[];
 		try {
@@ -759,7 +759,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 	#removeFromIndexes(
 		storeName: string,
 		primaryKey: Uint8Array,
-		_value: Uint8Array,
+		_value: StoredValue,
 	): void {
 		for (const [key, idx] of this.#db.indexes) {
 			if (key.startsWith(storeName + "/")) {
@@ -780,7 +780,7 @@ class MemoryCursor implements IDBBackendCursor {
 	#range: KeyRangeSpec | undefined;
 	#direction: CursorDirection;
 	#currentKey: Uint8Array;
-	#currentValue: Uint8Array;
+	#currentValue: StoredValue;
 
 	constructor(
 		store: MemoryStore,
@@ -803,7 +803,7 @@ class MemoryCursor implements IDBBackendCursor {
 		return this.#currentKey;
 	}
 
-	get value(): Uint8Array {
+	get value(): StoredValue {
 		return this.#currentValue;
 	}
 
@@ -846,7 +846,7 @@ class MemoryIndexCursor implements IDBBackendCursor {
 	#direction: CursorDirection;
 	#currentKey: Uint8Array;
 	#currentPrimaryKey: Uint8Array;
-	#currentValue: Uint8Array;
+	#currentValue: StoredValue;
 
 	constructor(
 		index: MemoryIndex,
@@ -873,18 +873,19 @@ class MemoryIndexCursor implements IDBBackendCursor {
 		return this.#currentKey;
 	}
 
-	get value(): Uint8Array {
+	get value(): StoredValue {
 		return this.#currentValue;
 	}
 
-	#lookupValue(pk: Uint8Array): Uint8Array {
+	#lookupValue(pk: Uint8Array): StoredValue {
 		const data = this.#store.data;
 		for (let i = 0; i < data.length; i++) {
 			if (compareKeys(data[i].key, pk) === 0) {
 				return data[i].value;
 			}
 		}
-		return new Uint8Array(0);
+		// An index entry always has its record; nothing to return otherwise
+		return undefined;
 	}
 
 	continue(): boolean {
@@ -1022,10 +1023,21 @@ class MemoryConnection implements IDBBackendConnection {
 // Memory Backend
 // ============================================================================
 
+/**
+ * The API layer hands over a clone nothing else refers to, so it is stored
+ * as it is. Reads get a clone of their own, because callers may mutate it.
+ */
+const memoryCodec: IDBValueCodec = {
+	encode: (value) => value,
+	decode: (stored) => structuredClone(stored),
+};
+
 export class MemoryBackend implements IDBBackend {
 	#databases!: Map<string, MemoryDatabase>;
+	readonly codec: IDBValueCodec;
 
 	constructor() {
+		this.codec = memoryCodec;
 		this.#databases = new Map<string, MemoryDatabase>();
 	}
 

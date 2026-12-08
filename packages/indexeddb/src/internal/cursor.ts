@@ -15,7 +15,6 @@ import {
 	compareKeys,
 	extractKeyFromValue,
 } from "./key.js";
-import {encodeValue, decodeValue} from "./structured-clone.js";
 import {
 	AbortError,
 	DataError,
@@ -24,6 +23,7 @@ import {
 	ReadOnlyError,
 } from "./errors.js";
 import type {IDBBackendCursor} from "./backend.js";
+import type {StoredValue} from "./types.js";
 import {
 	kActive,
 	kAborted,
@@ -35,6 +35,7 @@ import {
 	kResolve,
 	kScheduleDeactivation,
 	kSetSource,
+	kCodec,
 } from "./symbols.js";
 
 /**
@@ -480,7 +481,7 @@ export class IDBCursor {
 		request[kSetSource](this);
 		const primaryKey = this._backendCursor.primaryKey;
 		const storeName = this._getEffectiveStoreName();
-		const encodedValue = encodeValue(clonedValue);
+		const encodedValue = this._transaction[kCodec].encode(clonedValue);
 
 		return this._transaction[kExecuteRequest](request, (tx) => {
 			tx.put(storeName, primaryKey, encodedValue);
@@ -501,10 +502,12 @@ export class IDBCursor {
  * IDBCursorWithValue — iterates over records with values.
  */
 export class IDBCursorWithValue extends IDBCursor {
-	_valueSnapshot!: Uint8Array | null;
+	_valueSnapshot!: StoredValue;
+	/** Whether _valueSnapshot is set; a stored value may itself be null */
+	_hasValueSnapshot!: boolean;
 	/** Cached decoded value — same object returned on repeated access */
 	_cachedValue: any;
-	_cachedValueSource!: Uint8Array | null;
+	_cachedValueSource!: StoredValue;
 
 	constructor(
 		backendCursor: IDBBackendCursor,
@@ -514,9 +517,10 @@ export class IDBCursorWithValue extends IDBCursor {
 		direction: IDBCursorDirection = "next",
 	) {
 		super(backendCursor, request, transaction, source, direction);
-		this._valueSnapshot = null;
+		this._valueSnapshot = undefined;
+		this._hasValueSnapshot = false;
 		this._cachedValue = undefined;
-		this._cachedValueSource = null;
+		this._cachedValueSource = undefined;
 	}
 
 	get [Symbol.toStringTag](): string {
@@ -524,27 +528,28 @@ export class IDBCursorWithValue extends IDBCursor {
 	}
 
 	get value(): any {
-		const rawBytes = this._valueSnapshot ?? this._backendCursor.value;
-		// Return cached value if still reading from same bytes
-		if (
-			this._cachedValueSource === rawBytes &&
-			this._cachedValue !== undefined
-		) {
+		const stored = this._hasValueSnapshot
+			? this._valueSnapshot
+			: this._backendCursor.value;
+		// Return the cached value if still reading the same stored value
+		if (this._cachedValueSource === stored && this._cachedValue !== undefined) {
 			return this._cachedValue;
 		}
-		this._cachedValue = decodeValue(rawBytes);
-		this._cachedValueSource = rawBytes;
+		this._cachedValue = this._transaction[kCodec].decode(stored);
+		this._cachedValueSource = stored;
 		return this._cachedValue;
 	}
 
 	_snapshotValue(): void {
 		this._valueSnapshot = this._backendCursor.value;
+		this._hasValueSnapshot = true;
 	}
 
 	_clearValueSnapshot(): void {
-		this._valueSnapshot = null;
+		this._valueSnapshot = undefined;
+		this._hasValueSnapshot = false;
 		this._cachedValue = undefined;
-		this._cachedValueSource = null;
+		this._cachedValueSource = undefined;
 	}
 
 	get _keyOnly(): boolean {
