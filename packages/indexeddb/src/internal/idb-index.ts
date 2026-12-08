@@ -61,9 +61,9 @@ function parseGetAllArgs(
 }
 
 export class IDBIndex {
-	readonly unique: boolean;
-	readonly multiEntry: boolean;
-	readonly objectStore: any;
+	#unique: boolean;
+	#multiEntry: boolean;
+	#objectStore: any;
 	[kDeleted]!: boolean;
 
 	#name: string;
@@ -141,6 +141,18 @@ export class IDBIndex {
 		return this.#keyPath;
 	}
 
+	get unique(): boolean {
+		return this.#unique;
+	}
+
+	get multiEntry(): boolean {
+		return this.#multiEntry;
+	}
+
+	get objectStore(): any {
+		return this.#objectStore;
+	}
+
 	constructor(
 		transaction: IDBTransaction,
 		storeName: string,
@@ -151,9 +163,9 @@ export class IDBIndex {
 		this.#storeName = storeName;
 		this.#name = meta.name;
 		this.#keyPath = meta.keyPath;
-		this.unique = meta.unique;
-		this.multiEntry = meta.multiEntry;
-		this.objectStore = objectStore;
+		this.#unique = meta.unique;
+		this.#multiEntry = meta.multiEntry;
+		this.#objectStore = objectStore;
 		this[kDeleted] = false;
 		this.#keyPathCache = null;
 	}

@@ -132,6 +132,11 @@ export class IDBFactory {
 	 * Open a database.
 	 */
 	open(name: string, version?: number): IDBOpenDBRequest {
+		if (arguments.length === 0) {
+			throw new TypeError(
+				"Failed to execute 'open' on 'IDBFactory': 1 argument required, but only 0 present.",
+			);
+		}
 		// Web IDL [EnforceRange] unsigned long long validation
 		if (version !== undefined) {
 			// Convert to number (handles objects, strings, etc.)
@@ -154,6 +159,11 @@ export class IDBFactory {
 	 * Delete a database.
 	 */
 	deleteDatabase(name: string): IDBOpenDBRequest {
+		if (arguments.length === 0) {
+			throw new TypeError(
+				"Failed to execute 'deleteDatabase' on 'IDBFactory': 1 argument required, but only 0 present.",
+			);
+		}
 		const request = new IDBOpenDBRequest();
 		this.#enqueueFIFO({
 			name,
@@ -168,6 +178,10 @@ export class IDBFactory {
 	 * List all databases.
 	 */
 	databases(): Promise<Array<{name: string; version: number}>> {
+		// A promise-returning operation reports a bad receiver by rejecting
+		if (!(this instanceof IDBFactory)) {
+			return Promise.reject(new TypeError("Illegal invocation"));
+		}
 		return Promise.resolve(this.#backend.databases());
 	}
 
@@ -175,6 +189,9 @@ export class IDBFactory {
 	 * Compare two keys.
 	 */
 	cmp(first: any, second: any): number {
+		if (!(this instanceof IDBFactory)) {
+			throw new TypeError("Illegal invocation");
+		}
 		if (arguments.length < 2) {
 			throw new TypeError(
 				"Failed to execute 'cmp' on 'IDBFactory': 2 arguments required, but only " +
@@ -631,6 +648,28 @@ export class IDBFactory {
 			// Spec: upgrade transaction reference is cleared before complete event.
 			transaction.addEventListener("complete", () => {
 				db[kUpgradeTx] = null;
+				// Spec: once the upgrade transaction has finished, the open
+				// request's result is delivered in a task of its own. Firing
+				// it from inside the complete event would let `success` run
+				// ahead of promise reactions queued during upgradeneeded.
+				// The task is queued here, ahead of the page's own complete
+				// listeners, so it also runs ahead of anything they queue.
+				setTimeout(() => {
+					// If db.close() was called during upgrade, finish closing
+					// the backend connection and fire error instead of success
+					if (db[kClosed]) {
+						db[kFinishClose]();
+						request[kReject](
+							new DOMException(
+								"The connection was closed during upgrade",
+								"AbortError",
+							),
+						);
+					} else {
+						request[kResolve](db);
+					}
+					onComplete?.();
+				}, 0);
 			});
 
 			// Fire upgradeneeded
@@ -650,20 +689,6 @@ export class IDBFactory {
 				db[kRefreshStoreNames]();
 				connection.commitVersion();
 				request[kSetTransaction](null);
-				// If db.close() was called during upgrade, finish closing
-				// the backend connection and fire error instead of success
-				if (db[kClosed]) {
-					db[kFinishClose]();
-					request[kReject](
-						new DOMException(
-							"The connection was closed during upgrade",
-							"AbortError",
-						),
-					);
-				} else {
-					request[kResolve](db);
-				}
-				onComplete?.();
 			});
 
 			// If an exception was thrown during upgradeneeded, abort the transaction

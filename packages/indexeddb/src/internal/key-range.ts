@@ -8,13 +8,29 @@ import {kToSpec} from "./symbols.js";
 import type {KeyRangeSpec, EncodedKey} from "./types.js";
 
 export class IDBKeyRange {
-	readonly lower: IDBValidKey | undefined;
-	readonly upper: IDBValidKey | undefined;
-	readonly lowerOpen: boolean;
-	readonly upperOpen: boolean;
+	#lower: IDBValidKey | undefined;
+	#upper: IDBValidKey | undefined;
+	#lowerOpen: boolean;
+	#upperOpen: boolean;
 
 	#lowerEncoded: EncodedKey | undefined;
 	#upperEncoded: EncodedKey | undefined;
+
+	get lower(): IDBValidKey | undefined {
+		return this.#lower;
+	}
+
+	get upper(): IDBValidKey | undefined {
+		return this.#upper;
+	}
+
+	get lowerOpen(): boolean {
+		return this.#lowerOpen;
+	}
+
+	get upperOpen(): boolean {
+		return this.#upperOpen;
+	}
 
 	constructor(
 		lower: IDBValidKey | undefined,
@@ -22,10 +38,10 @@ export class IDBKeyRange {
 		lowerOpen: boolean,
 		upperOpen: boolean,
 	) {
-		this.lower = lower;
-		this.upper = upper;
-		this.lowerOpen = lowerOpen;
-		this.upperOpen = upperOpen;
+		this.#lower = lower;
+		this.#upper = upper;
+		this.#lowerOpen = lowerOpen;
+		this.#upperOpen = upperOpen;
 
 		if (lower !== undefined) {
 			this.#lowerEncoded = encodeKey(lower);
@@ -52,6 +68,9 @@ export class IDBKeyRange {
 	 * Check if a key is within this range.
 	 */
 	includes(key: IDBValidKey): boolean {
+		if (!(this instanceof IDBKeyRange)) {
+			throw new TypeError("Illegal invocation");
+		}
 		if (arguments.length === 0) {
 			throw new TypeError(
 				"Failed to execute 'includes' on 'IDBKeyRange': 1 argument required, but only 0 present.",
@@ -84,15 +103,30 @@ export class IDBKeyRange {
 	}
 
 	static only(value: IDBValidKey): IDBKeyRange {
+		if (arguments.length === 0) {
+			throw new TypeError(
+				"Failed to execute 'only' on 'IDBKeyRange': 1 argument required, but only 0 present.",
+			);
+		}
 		const key = validateKey(value);
 		return new IDBKeyRange(key, key, false, false);
 	}
 
 	static lowerBound(lower: IDBValidKey, open: boolean = false): IDBKeyRange {
+		if (arguments.length === 0) {
+			throw new TypeError(
+				"Failed to execute 'lowerBound' on 'IDBKeyRange': 1 argument required, but only 0 present.",
+			);
+		}
 		return new IDBKeyRange(validateKey(lower), undefined, open, true);
 	}
 
 	static upperBound(upper: IDBValidKey, open: boolean = false): IDBKeyRange {
+		if (arguments.length === 0) {
+			throw new TypeError(
+				"Failed to execute 'upperBound' on 'IDBKeyRange': 1 argument required, but only 0 present.",
+			);
+		}
 		return new IDBKeyRange(undefined, validateKey(upper), true, open);
 	}
 

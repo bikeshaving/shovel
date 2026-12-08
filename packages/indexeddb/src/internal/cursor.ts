@@ -41,6 +41,13 @@ import {
 /**
  * IDBCursor — iterates over records without values.
  */
+/** Web IDL: an attribute getter called on anything but an instance throws. */
+function assertCursor(value: any): void {
+	if (!value || value._backendCursor === undefined) {
+		throw new TypeError("Illegal invocation");
+	}
+}
+
 export class IDBCursor {
 	_backendCursor: IDBBackendCursor;
 	_request: IDBRequest;
@@ -106,14 +113,17 @@ export class IDBCursor {
 	}
 
 	get source(): any {
+		assertCursor(this);
 		return this._source;
 	}
 
 	get direction(): IDBCursorDirection {
+		assertCursor(this);
 		return this._direction;
 	}
 
 	get request(): IDBRequest {
+		assertCursor(this);
 		return this._request;
 	}
 

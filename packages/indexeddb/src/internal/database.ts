@@ -29,7 +29,7 @@ import {
 } from "./symbols.js";
 
 export class IDBDatabase extends SafeEventTarget {
-	readonly name: string;
+	#name: string;
 	#version: number;
 	#connection: IDBBackendConnection;
 	#scheduler: TransactionScheduler | null;
@@ -103,6 +103,10 @@ export class IDBDatabase extends SafeEventTarget {
 	/** @internal - how the backend stores values */
 	[kCodec]: IDBValueCodec;
 
+	get name(): string {
+		return this.#name;
+	}
+
 	constructor(
 		name: string,
 		version: number,
@@ -111,7 +115,7 @@ export class IDBDatabase extends SafeEventTarget {
 		scheduler: TransactionScheduler | null = null,
 	) {
 		super();
-		this.name = name;
+		this.#name = name;
 		this.#version = version;
 		this.#connection = connection;
 		this[kCodec] = codec;
@@ -230,6 +234,9 @@ export class IDBDatabase extends SafeEventTarget {
 		_name: string,
 		_options?: IDBObjectStoreParameters,
 	): IDBObjectStore {
+		if (!(this instanceof IDBDatabase)) {
+			throw new TypeError("Illegal invocation");
+		}
 		// This base implementation is only called outside of versionchange.
 		// During upgradeneeded, factory.ts replaces this method.
 		throw InvalidStateError(
@@ -242,6 +249,9 @@ export class IDBDatabase extends SafeEventTarget {
 	 * Delete an object store (versionchange transactions only).
 	 */
 	deleteObjectStore(_name: string): void {
+		if (!(this instanceof IDBDatabase)) {
+			throw new TypeError("Illegal invocation");
+		}
 		throw InvalidStateError(
 			"Failed to execute 'deleteObjectStore' on 'IDBDatabase': " +
 				"The database is not running a version change transaction.",

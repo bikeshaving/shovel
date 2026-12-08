@@ -49,9 +49,9 @@ import {
 } from "./symbols.js";
 
 export class IDBTransaction extends SafeEventTarget {
-	readonly mode: TransactionMode;
+	#mode: TransactionMode;
 	readonly [kScope]: string[]; // mutable internal list
-	readonly durability: string;
+	#durability: string;
 
 	get [Symbol.toStringTag](): string {
 		return "IDBTransaction";
@@ -127,6 +127,14 @@ export class IDBTransaction extends SafeEventTarget {
 		}
 	}
 
+	get mode(): TransactionMode {
+		return this.#mode;
+	}
+
+	get durability(): string {
+		return this.#durability;
+	}
+
 	constructor(
 		db: any,
 		storeNames: string[],
@@ -154,9 +162,9 @@ export class IDBTransaction extends SafeEventTarget {
 		this.#db = db;
 		this[kScope] = [...storeNames];
 		this.#initialScope = [...storeNames];
-		this.mode = mode;
+		this.#mode = mode;
 		this.#backendTx = backendTx;
-		this.durability = durability;
+		this.#durability = durability;
 		if (!backendTx) {
 			this.#pendingOps = [];
 		}

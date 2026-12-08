@@ -3,15 +3,35 @@
  */
 
 export class IDBVersionChangeEvent extends Event {
-	readonly oldVersion: number;
-	readonly newVersion: number | null;
+	#oldVersion: number;
+	#newVersion: number | null;
+
+	get oldVersion(): number {
+		return this.#oldVersion;
+	}
+
+	get newVersion(): number | null {
+		return this.#newVersion;
+	}
 
 	constructor(
 		type: string,
-		options: {oldVersion: number; newVersion: number | null},
+		init?: {
+			oldVersion?: number;
+			newVersion?: number | null;
+			bubbles?: boolean;
+			cancelable?: boolean;
+		},
 	) {
-		super(type, {bubbles: false, cancelable: false});
-		this.oldVersion = options.oldVersion;
-		this.newVersion = options.newVersion;
+		super(type, {
+			bubbles: init?.bubbles ?? false,
+			cancelable: init?.cancelable ?? false,
+		});
+		this.#oldVersion = init?.oldVersion ?? 0;
+		this.#newVersion = init?.newVersion ?? null;
+	}
+
+	get [Symbol.toStringTag](): string {
+		return "IDBVersionChangeEvent";
 	}
 }

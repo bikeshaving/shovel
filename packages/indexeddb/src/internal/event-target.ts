@@ -23,11 +23,12 @@ interface ListenerEntry {
 	once: boolean;
 }
 
-export class SafeEventTarget {
+export class SafeEventTarget extends EventTarget {
 	#listeners: Map<string, ListenerEntry[]>;
 	[kParent]!: SafeEventTarget | null;
 
 	constructor() {
+		super();
 		this.#listeners = new Map();
 		this[kParent] = null;
 	}

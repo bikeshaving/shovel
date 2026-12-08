@@ -49,15 +49,16 @@ A backend implements `IDBBackend` from the main entry. The API layer handles req
 
 ## Conformance
 
-Both backends run the IndexedDB files of the [Web Platform Tests](https://github.com/web-platform-tests/wpt) with the suite's own `testharness.js`, unmodified, one file per process. Of the 1,518 subtests that report a result, 1,320 pass (87%), the same for each backend. Browsers pass over 99% of the suite.
+Both backends run the IndexedDB files of the [Web Platform Tests](https://github.com/web-platform-tests/wpt) with the suite's own `testharness.js`, unmodified, one file per process. Of the 1,519 subtests that report a result, 1,505 pass (99.1%), the same for each backend.
 
-Everything that does not pass is listed in [`packages/shovel-wpt/test/expectations/indexeddb.json`](../shovel-wpt/test/expectations/indexeddb.json). The main gaps:
+Everything that does not pass is listed in [`packages/shovel-wpt/test/expectations/indexeddb.json`](../shovel-wpt/test/expectations/indexeddb.json):
 
-- **WebIDL details** (130 subtests): attributes are not enumerable, interface objects can be called as constructors, and `IDBRequest` does not inherit from `EventTarget`.
-- **`getAllRecords()` records** (39): `key`, `primaryKey` and `value` are own properties where the specification has prototype getters.
-- **Event timing** (16): the `success` event of an `open()` can fire before promise reactions queued during `upgradeneeded` have run. Browsers dispatch it in a later task.
 - **Host types** (8): `DOMMatrix` and the other geometry types, `ImageData` and `XMLHttpRequest` don't exist in Bun or Node, so values of those types can't be stored.
-- **Others** (5): results that bypass setters on `Object.prototype`, one microtask-timing case and one `blocked` event case.
+- **Prototype setters** (3): a result is built by assignment, so a setter someone has put on `Object.prototype` is called.
+- **Timing** (2): one case needs a microtask checkpoint between two listeners of one event, and one `open()` reports `blocked` where browsers go straight to `upgradeneeded`.
+- **The global** (1): the test wants `indexedDB` to be a getter on the global object, which is up to whoever installs it.
+
+One file, for storage buckets, does not load, so its subtests are not in the count.
 
 ## With Shovel
 

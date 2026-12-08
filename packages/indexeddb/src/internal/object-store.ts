@@ -82,13 +82,25 @@ export function normalizeGetAllCount(cnt: unknown): number | undefined {
  * IDBRecord — returned by getAllRecords().
  */
 export class IDBRecord {
-	readonly key: any;
-	readonly primaryKey: any;
-	readonly value: any;
+	#key: any;
+	#primaryKey: any;
+	#value: any;
+	get key(): any {
+		return this.#key;
+	}
+
+	get primaryKey(): any {
+		return this.#primaryKey;
+	}
+
+	get value(): any {
+		return this.#value;
+	}
+
 	constructor(key: any, primaryKey: any, value: any) {
-		this.key = key;
-		this.primaryKey = primaryKey;
-		this.value = value;
+		this.#key = key;
+		this.#primaryKey = primaryKey;
+		this.#value = value;
 	}
 	get [Symbol.toStringTag](): string {
 		return "IDBRecord";
@@ -128,7 +140,7 @@ function parseGetAllArgs(
 }
 
 export class IDBObjectStore {
-	readonly autoIncrement: boolean;
+	#autoIncrement: boolean;
 	readonly [kIndexNames]!: string[];
 	[kDeleted]!: boolean;
 	/** @internal - track IDBIndex instances for marking as deleted */
@@ -202,6 +214,10 @@ export class IDBObjectStore {
 		return this.#keyPath;
 	}
 
+	get autoIncrement(): boolean {
+		return this.#autoIncrement;
+	}
+
 	constructor(transaction: IDBTransaction, meta: ObjectStoreMeta) {
 		this[kIndexNames] = [];
 		this[kDeleted] = false;
@@ -210,7 +226,7 @@ export class IDBObjectStore {
 		this.#keyPath = meta.keyPath;
 		this.#keyPathCache = null;
 		this.#name = meta.name;
-		this.autoIncrement = meta.autoIncrement;
+		this.#autoIncrement = meta.autoIncrement;
 	}
 
 	get indexNames(): DOMStringList {
