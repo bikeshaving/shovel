@@ -2,7 +2,10 @@
  * Runs one Web Platform Tests file in this process, with the real
  * testharness.js, and prints one JSON line per subtest.
  *
- * Usage: bun child.ts <wpt root> <test path from the root> <backend> [variant]
+ * Usage: bun child.ts <wpt root> <test path from the root> <target> [variant]
+ *
+ * A target is `<api>:<backend>`, such as `indexeddb:sqlite` or `fs:node`; the
+ * api names a module in ./targets that installs the implementation under test.
  *
  * The file is loaded the way a browser loads a classic script: testharness.js
  * first, then the scripts named in `// META: script=` lines, then the test.
@@ -10,87 +13,76 @@
  */
 
 import {runInThisContext} from "node:vm";
-import {readFileSync, mkdtempSync} from "node:fs";
+import {readFileSync} from "node:fs";
 import {join, dirname} from "node:path";
-import {tmpdir} from "node:os";
-import * as idb from "../../../indexeddb/src/index.js";
+import {ORIGIN, isServed, readServed, serve} from "./server.js";
 import "./host.js";
 
-const [root, testPath, backendName, variant = ""] = process.argv.slice(2);
+const [root, testPath, target, variant = ""] = process.argv.slice(2);
+const [api, backend = ""] = target.split(":");
 
 function emit(record: Record<string, unknown>): void {
 	process.stdout.write(`\u0000WPT${JSON.stringify(record)}\n`);
 }
 
 // ---------------------------------------------------------------------------
-// The implementation under test
-// ---------------------------------------------------------------------------
-
-let backend: idb.IDBBackend;
-if (backendName === "sqlite") {
-	const {SQLiteBackend} = await import("../../../indexeddb/src/sqlite.js");
-	backend = new SQLiteBackend(mkdtempSync(join(tmpdir(), "wpt-idb-")));
-} else {
-	backend = new idb.MemoryBackend();
-}
-
-function expose(name: string, value: unknown): void {
-	// Interface objects and `indexedDB` are non-enumerable in browsers
-	Object.defineProperty(globalThis, name, {
-		value,
-		writable: true,
-		configurable: true,
-		enumerable: false,
-	});
-}
-
-expose("indexedDB", new idb.IDBFactory(backend));
-for (const name of [
-	"IDBCursor",
-	"IDBCursorWithValue",
-	"IDBDatabase",
-	"IDBFactory",
-	"IDBIndex",
-	"IDBKeyRange",
-	"IDBObjectStore",
-	"IDBOpenDBRequest",
-	"IDBRecord",
-	"IDBRequest",
-	"IDBTransaction",
-	"IDBVersionChangeEvent",
-]) {
-	expose(name, (idb as Record<string, unknown>)[name]);
-}
-
-// ---------------------------------------------------------------------------
 // What a worker global has and this runtime lacks
 // ---------------------------------------------------------------------------
 
-const url = new URL(`https://web-platform.test/${testPath}${variant}`);
+const url = new URL(`${ORIGIN}/${testPath}${variant}`);
 const globals = globalThis as any;
 globals.self = globalThis;
 globals.location = url;
-// `fetch("/interfaces/IndexedDB.idl")` and the like read from the checkout
-const nativeFetch = globals.fetch;
-globals.fetch = async (input: any, init?: any) => {
-	if (typeof input === "string" && input.startsWith("/")) {
-		return new Response(readFileSync(join(root, input)));
+
+// A worker resolves relative URLs against its own; this runtime has no base
+// URL, so `fetch("/interfaces/IndexedDB.idl")` and `new Request("./a.txt")`
+// would both throw. Requests for the WPT server's hosts are answered from the
+// checkout (see server.ts); the rest go to the network as usual.
+const NativeRequest = globals.Request as typeof Request;
+function resolve(input: unknown): unknown {
+	if (typeof input !== "string" || !URL.canParse(input, url)) return input;
+	return new URL(input, url).href;
+}
+globals.Request = class Request extends NativeRequest {
+	constructor(input: RequestInfo | URL, init?: RequestInit) {
+		super(resolve(input) as RequestInfo, init);
 	}
-	return nativeFetch(input, init);
+	static [Symbol.hasInstance](value: unknown): boolean {
+		return Function.prototype[Symbol.hasInstance].call(NativeRequest, value);
+	}
 };
+const nativeFetch = globals.fetch as typeof fetch;
+globals.fetch = async (input: any, init?: any) => {
+	const request = new NativeRequest(resolve(input) as RequestInfo, init);
+	if (isServed(new URL(request.url))) {
+		// The one thing a network fetch does that matters here: give up on abort
+		request.signal.throwIfAborted();
+		const response = await serve(root, request);
+		request.signal.throwIfAborted();
+		return response;
+	}
+	return nativeFetch(request);
+};
+
+// ---------------------------------------------------------------------------
+// The implementation under test
+// ---------------------------------------------------------------------------
+
+type TargetModule = {install(backend: string): Promise<void>};
+const TARGETS: Record<string, () => Promise<TargetModule>> = {
+	indexeddb: () => import("./targets/indexeddb.js"),
+	fs: () => import("./targets/fs.js"),
+	cache: () => import("./targets/cache.js"),
+};
+await (await TARGETS[api]()).install(backend);
 
 // ---------------------------------------------------------------------------
 // Load and run
 // ---------------------------------------------------------------------------
 
-/** Paths the WPT server routes somewhere other than the file of that name */
-const ROUTES: Record<string, string> = {
-	"/resources/WebIDLParser.js": "/resources/webidl2/lib/webidl2.js",
-};
-
 function load(path: string): void {
-	const file = join(root, ROUTES[path] ?? path);
-	runInThisContext(readFileSync(file, "utf8"), {filename: file});
+	const served = path.startsWith("/") ? path : `/${path}`;
+	runInThisContext(readServed(root, served), {filename: join(root, path)});
 }
 
 function metaScripts(path: string): string[] {

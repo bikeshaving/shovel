@@ -1,7 +1,9 @@
 /**
- * Cache API WPT test runner
+ * Cache API contract tests
  *
- * Runs vendored WPT cache-storage tests against a Cache implementation.
+ * Tests written by hand for this package, with names borrowed from the Web
+ * Platform Tests, that any implementation can be run against. They are not
+ * the Web Platform Tests themselves: those run from test/cache-wpt.test.ts.
  */
 
 import {describe, test, expect, beforeEach, afterEach} from "bun:test";
