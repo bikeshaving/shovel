@@ -1161,6 +1161,139 @@ export { favicon, staticFiles };`,
 	});
 });
 
+describe('Assets Plugin - type: "asset" attribute', () => {
+	async function buildEntry(testDir: string, entry: string) {
+		await writeFile(join(testDir, "entry.js"), entry);
+		const outDir = join(testDir, "dist");
+		await ESBuild.build({
+			entryPoints: [join(testDir, "entry.js")],
+			bundle: true,
+			format: "esm",
+			outdir: join(outDir, "server"),
+			write: true,
+			logLevel: "silent",
+			plugins: [globAssetsPlugin(), assetsPlugin({outDir})],
+		});
+		// eslint-disable-next-line no-restricted-syntax -- loads the built test output
+		const exports = await import(join(outDir, "server", "entry.js"));
+		const manifest = JSON.parse(
+			await readFile(join(outDir, "server", "assets.json"), "utf8"),
+		);
+		return {outDir, exports, manifest};
+	}
+
+	async function buildErrors(testDir: string, entry: string) {
+		try {
+			await buildEntry(testDir, entry);
+		} catch (err: any) {
+			return (err.errors ?? []).map((e: any) => e.text) as Array<string>;
+		}
+		throw new Error("Expected build to fail");
+	}
+
+	test("should process type: asset imports like assetBase-only imports", async () => {
+		const testDir = await mkdtemp(join(tmpdir(), "asset-type-test-"));
+		await writeFile(
+			join(testDir, "client.ts"),
+			`const n: number = 1; console.log(n);`,
+		);
+		await writeFile(join(testDir, "style.css"), `body { color: red; }`);
+		await writeFile(join(testDir, "favicon.ico"), "fake ico content");
+
+		const {outDir, exports, manifest} = await buildEntry(
+			testDir,
+			`import clientTyped from "./client.ts" with { type: "asset", assetBase: "/assets/" };
+import clientLegacy from "./client.ts" with { assetBase: "/assets/" };
+import styleTyped from "./style.css" with { type: "asset", assetBase: "/assets/" };
+import styleLegacy from "./style.css" with { assetBase: "/assets/" };
+import favicon from "./favicon.ico" with { type: "asset", assetBase: "/", assetName: "favicon.ico" };
+export { clientTyped, clientLegacy, styleTyped, styleLegacy, favicon };`,
+		);
+
+		expect(exports.clientTyped).toMatch(/^\/assets\/client-[a-f0-9]+\.js$/);
+		expect(exports.clientTyped).toBe(exports.clientLegacy);
+		expect(exports.styleTyped).toMatch(/^\/assets\/style-[a-f0-9]+\.css$/);
+		expect(exports.styleTyped).toBe(exports.styleLegacy);
+		expect(exports.favicon).toBe("/favicon.ico");
+
+		expect(manifest.assets[exports.clientTyped].type).toBe(
+			"application/javascript",
+		);
+		expect(manifest.assets["/favicon.ico"]).toBeDefined();
+		const js = await readFile(
+			join(outDir, "public", exports.clientTyped),
+			"utf8",
+		);
+		expect(js).not.toContain(": number");
+	});
+
+	test("should still extract CSS with type: css (not combined with type: asset)", async () => {
+		const testDir = await mkdtemp(join(tmpdir(), "asset-type-css-test-"));
+		await writeFile(join(testDir, "style.css"), `body { color: red; }`);
+		await writeFile(
+			join(testDir, "client.ts"),
+			`import "./style.css"; console.log("hi");`,
+		);
+
+		const {exports} = await buildEntry(
+			testDir,
+			`import js from "./client.ts" with { type: "asset", assetBase: "/static/" };
+import css from "./client.ts" with { type: "css", assetBase: "/static/" };
+export { js, css };`,
+		);
+
+		expect(exports.js).toMatch(/\.js$/);
+		expect(exports.css).toMatch(/\.css$/);
+	});
+
+	test("should error when type: asset has no assetBase", async () => {
+		const testDir = await mkdtemp(join(tmpdir(), "asset-type-nobase-test-"));
+		await writeFile(join(testDir, "style.css"), `body { color: red; }`);
+
+		const errors = await buildErrors(
+			testDir,
+			`import url from "./style.css" with { type: "asset" };
+export { url };`,
+		);
+		expect(errors.length).toBe(1);
+		expect(errors[0]).toContain('type: "asset" require an assetBase');
+	});
+
+	test("should forward type: asset through glob imports", async () => {
+		const testDir = await mkdtemp(join(tmpdir(), "asset-type-glob-test-"));
+		await mkdir(join(testDir, "public", "img"), {recursive: true});
+		await writeFile(join(testDir, "public", "robots.txt"), "User-agent: *");
+		await writeFile(join(testDir, "public", "img", "a.png"), "fake png");
+
+		const {exports} = await buildEntry(
+			testDir,
+			`import urls from "./public/**/*" with { type: "asset", assetBase: "/", assetName: "[name].[ext]" };
+export { urls };`,
+		);
+
+		expect(exports.urls).toEqual({
+			"robots.txt": "/robots.txt",
+			"img/a.png": "/img/a.png",
+		});
+	});
+
+	test("should error when a glob import has type: asset but no assetBase", async () => {
+		const testDir = await mkdtemp(
+			join(tmpdir(), "asset-type-glob-nobase-test-"),
+		);
+		await mkdir(join(testDir, "public"), {recursive: true});
+		await writeFile(join(testDir, "public", "robots.txt"), "User-agent: *");
+
+		const errors = await buildErrors(
+			testDir,
+			`import urls from "./public/*" with { type: "asset" };
+export { urls };`,
+		);
+		expect(errors.length).toBe(1);
+		expect(errors[0]).toContain('type: "asset" require an assetBase');
+	});
+});
+
 // Helper to write content to a MemoryDirectory
 async function writeToMemoryDirectory(
 	directory: MemoryDirectory,

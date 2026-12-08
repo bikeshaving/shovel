@@ -18,6 +18,7 @@ export default [
 			"examples/tfb/**", // Third-party framework benchmarks - not our code
 			"packages/shovel-wpt/wpt/**", // Web Platform Tests - third-party test suite
 			"packages/shovel-wpt/test/fixtures/**", // Dynamically generated test fixtures
+			"test/fixtures/asset-import-types/asset-imports.d.ts", // TypeScript 7.1+ syntax
 		],
 	},
 	js.configs.recommended,
