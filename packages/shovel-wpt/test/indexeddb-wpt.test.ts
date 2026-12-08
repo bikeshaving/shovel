@@ -1,220 +1,132 @@
 /**
- * Actual WPT IndexedDB tests loaded via the shim.
+ * The Web Platform Tests for IndexedDB, run with the real testharness.js
+ * against both backends.
  *
- * Loads the real WPT .any.js test files against our MemoryBackend.
- * Processes // META: script= directives to load support scripts.
+ * Every `.any.js` file in wpt/IndexedDB runs, unmodified, in a process of its
+ * own (src/real/child.ts). Nothing is skipped. What does not pass is written
+ * down in test/expectations/indexeddb.json, and a test here fails when a
+ * result differs from that file in either direction, so the file is always
+ * the true list of what is missing.
+ *
+ * After fixing something, or updating the WPT checkout, regenerate it:
+ *
+ *   WPT_UPDATE_EXPECTATIONS=1 bun test packages/shovel-wpt/test/indexeddb-wpt.test.ts
+ *
+ * On a slow or busy machine, WPT_TIMEOUT_MULTIPLIER=3 stretches the time each
+ * file is given.
  */
 
-import {setupIndexedDBTestGlobals} from "../src/wpt/indexeddb-shim.js";
-import {
-	IDBFactory,
-	IDBDatabase,
-	IDBTransaction,
-	IDBObjectStore,
-	IDBRequest,
-	IDBOpenDBRequest,
-	IDBKeyRange,
-	IDBIndex,
-	IDBCursor,
-	IDBCursorWithValue,
-	IDBVersionChangeEvent,
-	MemoryBackend,
-} from "../../indexeddb/src/index.js";
-import {
-	flushTests,
-	clearTestQueue,
-	filterTestQueue,
-} from "../src/harness/testharness.js";
-import {test as bunTest} from "bun:test";
+import {describe, expect, test} from "bun:test";
 import {join} from "node:path";
-import {readdirSync, readFileSync} from "node:fs";
+import {existsSync, readFileSync, writeFileSync} from "node:fs";
+import {
+	listTests,
+	runTests,
+	type Backend,
+	type FileResult,
+} from "../src/real/run.js";
 
-const idbClasses = {
-	IDBKeyRange,
-	IDBDatabase,
-	IDBTransaction,
-	IDBObjectStore,
-	IDBRequest,
-	IDBOpenDBRequest,
-	IDBIndex,
-	IDBCursor,
-	IDBCursorWithValue,
-	IDBVersionChangeEvent,
-};
-
-const wptDir = join(import.meta.dir, "../wpt/IndexedDB");
-
-/**
- * Load a WPT script into global scope via indirect eval.
- *
- * In a browser, <script src="support.js"> makes all function/var
- * declarations global. With require(), they'd be module-local.
- * Indirect eval in sloppy mode makes them globalThis properties.
- */
-const loadedScripts = new Set<string>();
-
-function loadWptScript(filePath: string): void {
-	// Avoid loading the same script twice per test file
-	if (loadedScripts.has(filePath)) return;
-	loadedScripts.add(filePath);
-
-	let code = readFileSync(filePath, "utf8");
-
-	// Strip 'use strict' — in sloppy-mode indirect eval,
-	// function/var declarations become globalThis properties
-	code = code.replace(/^'use strict';?\s*$/m, "");
-
-	// Convert top-level const/let to var so they also become global.
-	// Only matches unindented declarations (top-level).
-	code = code.replace(/^(const|let) /gm, "var ");
-
-	// Strip META directives (they're comments, harmless, but let's be clean)
-	// and recursively load referenced scripts
-	const lines = code.split("\n");
-	for (const line of lines) {
-		const match = line.match(/^\/\/ META: script=(.+)$/);
-		if (match) {
-			const scriptPath = match[1].trim();
-			// Only load relative paths (not /resources/... which are global WPT infra)
-			if (!scriptPath.startsWith("/")) {
-				const dir = filePath.substring(0, filePath.lastIndexOf("/"));
-				loadWptScript(join(dir, scriptPath));
-			}
-		}
-	}
-
-	// Run in global scope
-	(0, eval)(code);
+interface Expectations {
+	/** Subtests that pass, of those that report a result */
+	summary: {passed: number; subtests: number};
+	/** Per test id: a harness status other than OK, and subtests that do not pass */
+	tests: Record<
+		string,
+		{harness?: FileResult["harness"]; subtests?: Record<string, string>}
+	>;
 }
 
-/**
- * Parse META directives from a test file and load support scripts.
- */
-function loadMetaScripts(testFilePath: string): void {
-	const content = readFileSync(testFilePath, "utf8");
-	const lines = content.split("\n");
+const EXPECTATIONS_FILE = join(
+	import.meta.dir,
+	"expectations",
+	"indexeddb.json",
+);
+const UPDATE = Boolean(import.meta.env.WPT_UPDATE_EXPECTATIONS);
+const TEST_TIMEOUT = 15 * 60 * 1000;
 
-	for (const line of lines) {
-		const match = line.match(/^\/\/ META: script=(.+)$/);
-		if (match) {
-			const scriptPath = match[1].trim();
-			if (!scriptPath.startsWith("/")) {
-				loadWptScript(join(wptDir, scriptPath));
-			}
+/** What a run would write to the expectations file. */
+function summarize(results: Record<string, FileResult>): Expectations {
+	const expectations: Expectations = {
+		summary: {passed: 0, subtests: 0},
+		tests: {},
+	};
+	for (const [id, result] of Object.entries(results)) {
+		const failing: Record<string, string> = {};
+		for (const [name, subtest] of Object.entries(result.subtests)) {
+			expectations.summary.subtests++;
+			if (subtest.status === "PASS") expectations.summary.passed++;
+			else failing[name] = subtest.status;
 		}
-		// Stop scanning after first non-comment, non-empty line
-		if (
-			line.trim() &&
-			!line.startsWith("//") &&
-			!line.startsWith("'use strict'")
-		) {
-			break;
-		}
+		const entry: Expectations["tests"][string] = {};
+		if (result.harness !== "OK") entry.harness = result.harness;
+		if (Object.keys(failing).length > 0) entry.subtests = failing;
+		if (Object.keys(entry).length > 0) expectations.tests[id] = entry;
 	}
+	return expectations;
 }
 
-/**
- * WPT test files to load. Skip tests that require unimplemented features.
- */
-const skip = [
-	// Blob content type (requires Blob.type propagation through IDB)
-	"blob-contenttype",
-	// IDL harness (tests interface shapes via WebIDL, not behavior)
-	"idlharness",
-	// Bindings injection (tests V8/SpiderMonkey-specific behavior)
-	"bindings-inject",
-	// Storage buckets (requires storage API)
-	"storage-buckets",
-];
+const ids = listTests("IndexedDB");
+const expected: Expectations = existsSync(EXPECTATIONS_FILE)
+	? JSON.parse(readFileSync(EXPECTATIONS_FILE, "utf8"))
+	: {summary: {passed: 0, subtests: 0}, tests: {}};
 
-/**
- * Per-test skip patterns — skip individual tests within a file by name substring.
- * Used for tests that hang due to microtask starvation (keepAlive + setTimeout).
- */
-const skipTests: Record<string, string[]> = {
-	// Needs per-listener microtask checkpointing (browser-only behavior)
-	"transaction-deactivation-timing.any.js": ["end of invocation"],
-	// DOM geometry/image types — stubs don't survive v8 serialize round-trip
-	"structured-clone.any.js": [
-		"DOMMatrixStub",
-		"DOMMatrixStub",
-		"DOMPointStub",
-		"DOMPointReadOnlyStub",
-		"DOMRectStub",
-		"DOMRectReadOnlyStub",
-		"ImageDataStub",
-	],
-};
+for (const backend of ["memory", "sqlite"] as Backend[]) {
+	// One run per backend, started on first use and shared by its tests
+	let run: Promise<Record<string, FileResult>> | undefined;
+	const results = () => (run ??= runTests(ids, backend));
 
-const wptFiles = readdirSync(wptDir)
-	.filter((f) => f.endsWith(".any.js"))
-	.filter((f) => !skip.some((s) => f.includes(s)))
-	.sort();
+	describe(`WPT IndexedDB (${backend})`, () => {
+		if (UPDATE) {
+			test(
+				"write expectations",
+				async () => {
+					const actual = summarize(await results());
+					if (backend === "memory") {
+						writeFileSync(
+							EXPECTATIONS_FILE,
+							JSON.stringify(actual, null, "\t") + "\n",
+						);
+					} else {
+						// Both backends share one file; they must agree
+						expect(actual).toEqual(
+							JSON.parse(readFileSync(EXPECTATIONS_FILE, "utf8")),
+						);
+					}
+				},
+				TEST_TIMEOUT,
+			);
+			return;
+		}
 
-// Single shared factory — database names include timestamps and random suffixes
-// so tests don't collide. Using one factory avoids the problem where
-// self.indexedDB changes between test registration and bun:test execution.
-const sharedFactory = new IDBFactory(new MemoryBackend());
+		for (const id of ids) {
+			test(
+				id.replace(/^IndexedDB\//, ""),
+				async () => {
+					const result = (await results())[id];
+					const actual = summarize({[id]: result}).tests[id] ?? {};
+					const wanted = expected.tests[id] ?? {};
+					// Messages for anything that newly fails, to make the diff useful
+					const messages: Record<string, string | null> = {};
+					for (const [name, subtest] of Object.entries(result.subtests)) {
+						if (subtest.status !== "PASS" && !wanted.subtests?.[name]) {
+							messages[name] = subtest.message;
+						}
+					}
+					if (result.harness !== "OK" && wanted.harness !== result.harness) {
+						messages["(harness)"] = result.message;
+					}
+					expect({...actual, messages}).toEqual({...wanted, messages: {}});
+				},
+				TEST_TIMEOUT,
+			);
+		}
 
-// Files that need their own factory (e.g. get-databases uses deleteAllDatabases
-// which blocks on connections from prior test files)
-const needsFreshFactory = new Set([
-	"get-databases.any.js",
-	"open-request-queue.any.js",
-]);
-
-for (const file of wptFiles) {
-	const factory = needsFreshFactory.has(file)
-		? new IDBFactory(new MemoryBackend())
-		: sharedFactory;
-	setupIndexedDBTestGlobals({
-		indexedDB: factory,
-		classes: idbClasses,
-		filePath: file,
+		test(
+			"pass count matches the expectations file",
+			async () => {
+				expect(summarize(await results()).summary).toEqual(expected.summary);
+			},
+			TEST_TIMEOUT,
+		);
 	});
-
-	// Reset loaded scripts tracker and test queue
-	loadedScripts.clear();
-	clearTestQueue();
-
-	try {
-		// Load META-referenced support scripts into global scope
-		loadMetaScripts(join(wptDir, file));
-
-		// Load the test file wrapped in an IIFE so its local function
-		// declarations (e.g. setOnUpgradeNeeded, createObjectStoreWithIndexAndPopulate)
-		// don't leak to globalThis. Without this, later files overwrite earlier
-		// files' functions, causing "Index not found" errors when bun:test
-		// runs tests from earlier files that reference the wrong version.
-		// Support scripts (loaded by loadMetaScripts above) are NOT wrapped
-		// because they need to be global (createdb, assert_key_equals, etc.).
-		let testCode = readFileSync(join(wptDir, file), "utf8");
-		testCode = testCode.replace(/^'use strict';?\s*$/m, "");
-		testCode = testCode.replace(/^(const|let) /gm, "var ");
-		(0, eval)(`(function() {\n${testCode}\n})();`);
-
-		// Remove individual tests that would hang (e.g. keepAlive + setTimeout)
-		if (skipTests[file]) {
-			filterTestQueue(skipTests[file]);
-		}
-
-		// Tests with many concurrent cursors or complex FIFO interactions
-		// can take longer under load.
-		const needsLongTimeout =
-			file === "interleaved-cursors-large.any.js" ||
-			file === "open-request-queue.any.js" ||
-			file === "upgrade-transaction-deactivation-timing.any.js";
-		const timeout = needsLongTimeout ? 10000 : 5000;
-		flushTests(`WPT: ${file.replace(".any.js", "")}`, {
-			timeout,
-			// Pass the factory so tests using a fresh factory get it restored
-			// at run time (globalThis.indexedDB is overwritten by later files).
-			...(needsFreshFactory.has(file) ? {indexedDB: factory} : {}),
-		});
-	} catch (e) {
-		bunTest(`WPT: ${file} (load error)`, () => {
-			throw e;
-		});
-		clearTestQueue();
-	}
 }
