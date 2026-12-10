@@ -17,6 +17,24 @@ function nodeHasSQLite(): boolean {
 	return result.exitCode === 0;
 }
 
+describe("bundling for Node", () => {
+	it("leaves bun:sqlite and better-sqlite3 unresolved, as Shovel's build does", async () => {
+		// esbuild, which Shovel's platforms build with, fails on an unresolvable
+		// import unless it is marked external or sits inside a try
+		const {build} = await import("esbuild");
+		const result = await build({
+			entryPoints: [join(import.meta.dir, "..", "src", "sqlite.ts")],
+			bundle: true,
+			write: false,
+			platform: "node",
+			format: "esm",
+			external: ["node:*"],
+			logLevel: "silent",
+		});
+		expect(result.errors).toEqual([]);
+	});
+});
+
 describe.if(nodeHasSQLite())("SQLiteBackend on Node", () => {
 	it("writes, persists and reads back through node:sqlite", async () => {
 		const result = await Bun.build({

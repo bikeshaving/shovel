@@ -94,10 +94,18 @@ let _driverPromise: Promise<void> | undefined;
  */
 function loadDriver(): Promise<void> {
 	_driverPromise ??= (async () => {
+		// Each import sits in a try, which is what lets a bundler targeting one
+		// runtime leave the other runtimes' modules unresolved
 		if (typeof (globalThis as any).Bun !== "undefined") {
-			const {Database} = await import("bun:sqlite");
-			_open = (path) => new Database(path) as unknown as SQLiteDB;
-			return;
+			try {
+				const {Database} = await import("bun:sqlite");
+				_open = (path) => new Database(path) as unknown as SQLiteDB;
+				return;
+			} catch (error) {
+				throw new Error("SQLiteBackend could not load bun:sqlite", {
+					cause: error,
+				});
+			}
 		}
 		let nodeSQLite: typeof import("node:sqlite") | undefined;
 		try {
