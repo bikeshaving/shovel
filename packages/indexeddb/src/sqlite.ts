@@ -7,7 +7,8 @@
  * Schema: five fixed tables — no dynamic DDL, no name collisions.
  * Each connection gets its own SQLite handle for correct concurrency.
  *
- * Auto-detects bun:sqlite vs better-sqlite3 (both have compatible sync APIs).
+ * Runs on bun:sqlite, node:sqlite, or better-sqlite3, which share a
+ * synchronous API.
  */
 
 import {encodeKey, validateKey, extractKeyFromValue} from "./internal/key.js";
@@ -41,7 +42,7 @@ const sqliteCodec: IDBValueCodec = {
 const decodeValue = sqliteCodec.decode;
 
 // ============================================================================
-// SQLite driver abstraction (bun:sqlite / better-sqlite3)
+// SQLite drivers: bun:sqlite, node:sqlite, or better-sqlite3
 // ============================================================================
 
 interface SQLiteDB {
@@ -56,35 +57,81 @@ interface SQLiteStatement {
 	run(...params: any[]): any;
 }
 
-let _DatabaseCtor: new (path: string) => any;
-let _usePrepare = false;
+/** A connection whose statements come from prepare(), uncached */
+interface PreparingDB {
+	exec(sql: string): void;
+	prepare(sql: string): SQLiteStatement;
+	close(): void;
+}
+
+/** Statements kept per connection, as bun:sqlite's query() keeps them */
+const STATEMENT_CACHE_SIZE = 256;
+
+function cachingQueries(db: PreparingDB): SQLiteDB {
+	const statements = new Map<string, SQLiteStatement>();
+	return {
+		exec: (sql) => db.exec(sql),
+		query(sql) {
+			let statement = statements.get(sql);
+			if (!statement) {
+				// Range and IN (...) clauses make some SQL unique; keep the cache bounded
+				if (statements.size >= STATEMENT_CACHE_SIZE) statements.clear();
+				statement = db.prepare(sql);
+				statements.set(sql, statement);
+			}
+			return statement;
+		},
+		close: () => db.close(),
+	};
+}
+
+let _open: ((path: string) => SQLiteDB) | undefined;
 let _driverPromise: Promise<void> | undefined;
 
+/**
+ * Pick the first driver the runtime has: bun:sqlite on Bun, node:sqlite on
+ * Node 22.13 and later, and better-sqlite3, if installed, on older Node.
+ */
 function loadDriver(): Promise<void> {
-	if (!_driverPromise) {
-		_driverPromise = (async () => {
-			try {
-				_DatabaseCtor = (await import("bun:sqlite")).Database;
-			} catch (_) {
-				// @ts-expect-error -- better-sqlite3 is an optional peer dependency
-				_DatabaseCtor = (await import("better-sqlite3")).default;
-				_usePrepare = true;
-			}
-		})();
-	}
+	_driverPromise ??= (async () => {
+		if (typeof (globalThis as any).Bun !== "undefined") {
+			const {Database} = await import("bun:sqlite");
+			_open = (path) => new Database(path) as unknown as SQLiteDB;
+			return;
+		}
+		let nodeSQLite: typeof import("node:sqlite") | undefined;
+		try {
+			nodeSQLite = await import("node:sqlite");
+		} catch (error) {
+			// Older Node: fall back to better-sqlite3 below
+			void error;
+		}
+		if (nodeSQLite) {
+			const {DatabaseSync} = nodeSQLite;
+			_open = (path) => cachingQueries(new DatabaseSync(path));
+			return;
+		}
+		let BetterSQLite3: new (path: string) => PreparingDB;
+		try {
+			// @ts-expect-error -- better-sqlite3 is an optional peer dependency
+			BetterSQLite3 = (await import("better-sqlite3")).default;
+		} catch (error) {
+			throw new Error(
+				"SQLiteBackend needs bun:sqlite, node:sqlite (Node 22.13 or later), or the better-sqlite3 package",
+				{cause: error},
+			);
+		}
+		_open = (path) => cachingQueries(new BetterSQLite3(path));
+	})();
 	return _driverPromise;
 }
 
 function openDatabase(path: string): SQLiteDB {
-	const db = new _DatabaseCtor(path);
-	if (_usePrepare) {
-		// better-sqlite3: .prepare() is the cached-statement API
-		db.query = db.prepare.bind(db);
-	}
+	const db = _open!(path);
 	db.exec(
 		"PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000; PRAGMA cache_size=-2000",
 	);
-	return db as SQLiteDB;
+	return db;
 }
 
 // ============================================================================

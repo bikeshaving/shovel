@@ -24,7 +24,7 @@ The package exports the API's classes (`IDBFactory`, `IDBDatabase`, `IDBTransact
 | Entry | Backend | Storage | Runs in |
 |---|---|---|---|
 | `@b9g/indexeddb` or `@b9g/indexeddb/memory` | `MemoryBackend` | In memory, gone when the process ends | Any realm with `structuredClone()` |
-| `@b9g/indexeddb/sqlite` | `SQLiteBackend` | One SQLite file per database | Bun (`bun:sqlite`) and Node (`better-sqlite3`) |
+| `@b9g/indexeddb/sqlite` | `SQLiteBackend` | One SQLite file per database | Bun (`bun:sqlite`) and Node 22.13 or later (`node:sqlite`) |
 
 ```ts
 import {IDBFactory} from "@b9g/indexeddb";
@@ -33,7 +33,9 @@ import {SQLiteBackend} from "@b9g/indexeddb/sqlite";
 const indexedDB = new IDBFactory(new SQLiteBackend("./data/indexeddb"));
 ```
 
-On Node, install `better-sqlite3` alongside the package. Bun needs nothing extra.
+Neither Bun nor Node 22.13 and later needs anything installed: each has SQLite built in. On older Node, install `better-sqlite3` and the backend uses it instead.
+
+**Blobs on Node.** The SQLite backend stores values with `node:v8`'s serializer. Bun's serializes `Blob` and `File`; Node's does not, so on Node a stored `Blob` reads back as an empty object. The memory backend keeps Blobs on both.
 
 The main entry and the memory backend import no Node modules, so they can be bundled for a browser-like realm. Only the SQLite entry needs Node APIs.
 
@@ -49,7 +51,7 @@ A backend implements `IDBBackend` from the main entry. The API layer handles req
 
 ## Conformance
 
-Both backends run the IndexedDB files of the [Web Platform Tests](https://github.com/web-platform-tests/wpt) with the suite's own `testharness.js`, unmodified, one file per process. Of the 1,519 subtests that report a result, 1,505 pass (99.1%), the same for each backend.
+Both backends run the IndexedDB files of the [Web Platform Tests](https://github.com/web-platform-tests/wpt) with the suite's own `testharness.js`, unmodified, one file per process. Of the 1,519 subtests that report a result, 1,505 pass (99.1%), the same for each backend. These runs are on Bun; on Node, the SQLite backend fails the Blob tests as well (see above).
 
 Everything that does not pass is listed in [`packages/shovel-wpt/test/expectations/indexeddb.json`](../shovel-wpt/test/expectations/indexeddb.json):
 
