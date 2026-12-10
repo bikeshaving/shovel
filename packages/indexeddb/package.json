@@ -1,0 +1,67 @@
+{
+  "name": "@b9g/indexeddb",
+  "version": "0.1.0",
+  "description": "IndexedDB for server runtimes and other JavaScript realms, with in-memory and SQLite backends.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "libuild build --save",
+    "test": "bun test",
+    "prepublishOnly": "echo 'ERROR: Cannot publish from root directory. Use libuild publish instead.' && exit 1"
+  },
+  "keywords": [
+    "indexeddb",
+    "sqlite",
+    "shovel",
+    "service-worker"
+  ],
+  "peerDependencies": {
+    "better-sqlite3": ">=9.0.0"
+  },
+  "peerDependenciesMeta": {
+    "better-sqlite3": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@b9g/libuild": "^0.1.20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bikeshaving/shovel.git",
+    "directory": "packages/indexeddb"
+  },
+  "module": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./index": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./index.js": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./memory": {
+      "types": "./dist/src/memory.d.ts",
+      "import": "./dist/src/memory.js"
+    },
+    "./memory.js": {
+      "types": "./dist/src/memory.d.ts",
+      "import": "./dist/src/memory.js"
+    },
+    "./sqlite": {
+      "types": "./dist/src/sqlite.d.ts",
+      "import": "./dist/src/sqlite.js"
+    },
+    "./sqlite.js": {
+      "types": "./dist/src/sqlite.d.ts",
+      "import": "./dist/src/sqlite.js"
+    },
+    "./package.json": "./dist/package.json"
+  }
+}
