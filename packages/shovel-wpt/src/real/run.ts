@@ -1,6 +1,6 @@
 /**
- * Runs Web Platform Tests files against Shovel's IndexedDB with the real
- * testharness.js, one process per file (see child.ts).
+ * Runs Web Platform Tests files against Shovel's implementations with the
+ * real testharness.js, one process per file (see child.ts).
  */
 
 import {readdirSync, readFileSync} from "node:fs";
@@ -9,7 +9,20 @@ import {join} from "node:path";
 export const WPT_ROOT = join(import.meta.dir, "../../wpt");
 const CHILD = join(import.meta.dir, "child.ts");
 
-export type Backend = "memory" | "sqlite";
+/** `<api>:<backend>`: which implementation a file runs against */
+export type Target =
+	| "indexeddb:memory"
+	| "indexeddb:sqlite"
+	| "fs:memory"
+	| "fs:node"
+	| "cache:memory";
+
+/** Where each api's tests live in the WPT checkout */
+export const DIRECTORIES = {
+	indexeddb: "IndexedDB",
+	fs: "fs",
+	cache: "service-workers/cache-storage",
+} as const;
 
 export interface SubtestResult {
 	status: "PASS" | "FAIL" | "TIMEOUT" | "NOTRUN" | "PRECONDITION_FAILED";
@@ -55,14 +68,11 @@ function timeoutFor(path: string): number {
 	return seconds * 1000 * multiplier;
 }
 
-export async function runTest(
-	id: string,
-	backend: Backend,
-): Promise<FileResult> {
+export async function runTest(id: string, target: Target): Promise<FileResult> {
 	const query = id.indexOf("?");
 	const path = query === -1 ? id : id.slice(0, query);
 	const variant = query === -1 ? "" : id.slice(query);
-	const child = Bun.spawn(["bun", CHILD, WPT_ROOT, path, backend, variant], {
+	const child = Bun.spawn(["bun", CHILD, WPT_ROOT, path, target, variant], {
 		stdout: "pipe",
 		stderr: "pipe",
 	});
@@ -106,7 +116,7 @@ export async function runTest(
 /** Run many tests, a few at a time, keeping results in the order given. */
 export async function runTests(
 	ids: string[],
-	backend: Backend,
+	target: Target,
 	concurrency: number = 4,
 ): Promise<Record<string, FileResult>> {
 	const results: Record<string, FileResult> = {};
@@ -114,7 +124,7 @@ export async function runTests(
 	async function worker(): Promise<void> {
 		while (next < ids.length) {
 			const id = ids[next++];
-			results[id] = await runTest(id, backend);
+			results[id] = await runTest(id, target);
 		}
 	}
 	await Promise.all(Array.from({length: concurrency}, worker));
@@ -122,8 +132,12 @@ export async function runTests(
 }
 
 if (import.meta.main) {
-	const [backend = "memory", out] = process.argv.slice(2);
-	const results = await runTests(listTests("IndexedDB"), backend as Backend);
+	const [target = "indexeddb:memory", out] = process.argv.slice(2) as [
+		Target,
+		string?,
+	];
+	const api = target.split(":")[0] as keyof typeof DIRECTORIES;
+	const results = await runTests(listTests(DIRECTORIES[api]), target);
 	let pass = 0;
 	let total = 0;
 	const harness: Record<string, number> = {};

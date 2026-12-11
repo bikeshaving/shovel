@@ -48,9 +48,12 @@ if (typeof globals.FileReader === "undefined") {
 		#finish(type: "load" | "error"): void {
 			this.readyState = 2;
 			for (const name of [type, "loadend"] as const) {
-				const event = new Event(name);
-				this[`on${name}`]?.call(this, event);
-				this.dispatchEvent(event);
+				// The handler attribute runs as a listener, so it sees event.target
+				const handler = this[`on${name}`];
+				const listener = (event: Event): void => handler?.call(this, event);
+				this.addEventListener(name, listener, {once: true});
+				this.dispatchEvent(new Event(name));
+				this.removeEventListener(name, listener);
 			}
 		}
 
