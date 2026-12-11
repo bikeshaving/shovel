@@ -10,12 +10,14 @@ Shovel provides an asset pipeline with content-based hashing for cache busting.
 Use import attributes to include assets:
 
 ```typescript
-import logo from "./logo.svg" with { assetBase: "/assets/" };
-import styles from "./styles.css" with { assetBase: "/assets/" };
+import logo from "./logo.svg" with { type: "asset", assetBase: "/assets/" };
+import styles from "./styles.css" with { type: "asset", assetBase: "/assets/" };
 
 // logo = "/assets/logo-a1b2c3d4.svg"
 // styles = "/assets/styles-e5f6g7h8.css"
 ```
+
+`type: "asset"` marks the import as an asset. Imports with only `assetBase` still work, but `type: "asset"` is the form TypeScript 7.1+ can type as a URL string. See [TypeScript](../reference/assets.md#typescript) for the declaration to add to your project.
 
 ## Serve Assets
 
@@ -38,8 +40,8 @@ self.addEventListener("fetch", (event) => {
 Reference assets in your responses:
 
 ```typescript
-import styles from "./styles.css" with { assetBase: "/assets/" };
-import app from "./app.ts" with { assetBase: "/assets/" };
+import styles from "./styles.css" with { type: "asset", assetBase: "/assets/" };
+import app from "./app.ts" with { type: "asset", assetBase: "/assets/" };
 
 router.route("/").get(() => {
   return new Response(`
@@ -64,6 +66,7 @@ Serve files at specific URLs without hashing:
 
 ```typescript
 import favicon from "./favicon.ico" with {
+  type: "asset",
   assetBase: "/",
   assetName: "favicon.ico"
 };

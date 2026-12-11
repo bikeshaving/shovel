@@ -1,6 +1,6 @@
 {
   "name": "@b9g/platform-node",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "description": "Node.js platform adapter for Shovel with hot reloading and ESBuild integration",
   "type": "module",
   "scripts": {
@@ -21,6 +21,7 @@
   "dependencies": {
     "@b9g/cache": "workspace:*",
     "@b9g/http-errors": "workspace:*",
+    "@b9g/indexeddb": "workspace:*",
     "@b9g/node-webworker": "workspace:*",
     "@b9g/platform": "workspace:*",
     "@logtape/logtape": "^2.0.0"

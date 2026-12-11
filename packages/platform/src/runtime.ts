@@ -12,6 +12,10 @@
 
 import {AsyncContext} from "@b9g/async-context";
 import {getLogger, getConsoleSink} from "@logtape/logtape";
+// Re-exported for generated worker entries: a bare "@logtape/logtape" import
+// in generated code resolves from the user's project root, where it is only
+// a transitive dependency (fails under pnpm-isolated/Yarn-PnP layouts).
+export {getLogger} from "@logtape/logtape";
 import {CustomDirectoryStorage} from "@b9g/filesystem";
 import {CustomCacheStorage, Cache} from "@b9g/cache";
 import {handleCacheResponse, PostMessageCache} from "@b9g/cache/postmessage";
@@ -38,6 +42,14 @@ declare global {
 		secure?: boolean;
 		sameSite?: CookieSameSite;
 		partitioned?: boolean;
+		httpOnly?: boolean;
+	}
+
+	// Server-side extension: the Cookie Store API has no HttpOnly attribute
+	// because browsers never expose such cookies to scripts, but a server
+	// setting cookies needs to be able to mark them HttpOnly
+	interface CookieInit {
+		httpOnly?: boolean;
 	}
 }
 
@@ -100,6 +112,10 @@ export function serializeCookie(cookie: CookieInit): string {
 		header += `; Partitioned`;
 	}
 
+	if (cookie.httpOnly) {
+		header += `; HttpOnly`;
+	}
+
 	// Secure is implied for all cookies in this implementation
 	header += `; Secure`;
 
@@ -146,6 +162,9 @@ export function parseSetCookieHeader(setCookieHeader: string): CookieListItem {
 				break;
 			case "partitioned":
 				cookie.partitioned = true;
+				break;
+			case "httponly":
+				cookie.httpOnly = true;
 				break;
 		}
 	}
@@ -213,6 +232,7 @@ export class RequestCookieStore extends EventTarget {
 				expires: change.expires ?? undefined,
 				sameSite: change.sameSite,
 				partitioned: change.partitioned,
+				httpOnly: change.httpOnly,
 			};
 		}
 
@@ -701,6 +721,7 @@ const PATCHED_KEYS = [
 	"DedicatedWorkerGlobalScope",
 	"cookieStore",
 	"BroadcastChannel",
+	"indexedDB",
 ] as const;
 
 type PatchedKey = (typeof PATCHED_KEYS)[number];
@@ -1790,6 +1811,8 @@ export interface ServiceWorkerGlobalsOptions {
 	loggers: LoggerStorage;
 	/** Cache storage (required by ServiceWorkerGlobalScope) - REQUIRED */
 	caches: CacheStorage;
+	/** IndexedDB factory - OPTIONAL */
+	indexedDB?: IDBFactory;
 	/** Development mode flag */
 	isDevelopment?: boolean;
 }
@@ -2021,7 +2044,7 @@ export class ServiceWorkerGlobals {
 		this.location = {} as WorkerLocation;
 		this.navigator = {} as WorkerNavigator;
 		this.fonts = {} as FontFaceSet;
-		this.indexedDB = {} as IDBFactory;
+		this.indexedDB = options.indexedDB ?? ({} as IDBFactory);
 		this.isSecureContext = true;
 		this.crossOriginIsolated = false;
 		this.origin = "";
@@ -2154,6 +2177,7 @@ export class ServiceWorkerGlobals {
 			g.databases = this.databases;
 		}
 		g.loggers = this.loggers;
+		g.indexedDB = this.indexedDB;
 
 		// ServiceWorker APIs
 		g.registration = this.registration;
@@ -2233,6 +2257,14 @@ export interface ShovelConfig {
 			| ((options: Record<string, unknown>) => BroadcastChannelBackend);
 		[key: string]: unknown;
 	};
+	indexedDB?: IndexedDBConfig;
+}
+
+export interface IndexedDBConfig {
+	/** The IDBBackend implementation class */
+	impl?: new (...args: any[]) => any;
+	/** Path for file-based backends (SQLite) */
+	path?: string;
 }
 
 // ============================================================================
@@ -2373,7 +2405,8 @@ export interface WorkerResponseMessage {
 	response: {
 		status: number;
 		statusText: string;
-		headers: Record<string, string>;
+		// Entries rather than a record so repeated headers (Set-Cookie) survive
+		headers: [string, string][];
 		body: ArrayBuffer;
 	};
 	requestID: number;
@@ -2474,6 +2507,18 @@ export async function initWorkerRuntime(
 		getLogger(categories),
 	);
 
+	// Create IndexedDB factory if configured
+	let indexedDB: IDBFactory | undefined;
+	if (config?.indexedDB?.impl) {
+		const BackendClass = config.indexedDB.impl;
+		const backend = config.indexedDB.path
+			? new BackendClass(config.indexedDB.path)
+			: new BackendClass();
+		// Dynamically import to avoid hard dependency
+		const {IDBFactory: IDBFactoryImpl} = await import("@b9g/indexeddb");
+		indexedDB = new IDBFactoryImpl(backend) as unknown as IDBFactory;
+	}
+
 	// Create registration and scope
 	const registration = new ShovelServiceWorkerRegistration();
 	const scope = new ServiceWorkerGlobals({
@@ -2482,6 +2527,7 @@ export async function initWorkerRuntime(
 		directories,
 		databases,
 		loggers,
+		indexedDB,
 	});
 
 	// Install ServiceWorker globals
@@ -2566,9 +2612,10 @@ export function startWorkerMessageLoop(
 			const body = await response.arrayBuffer();
 
 			// Ensure Content-Type is preserved
-			const headers = Object.fromEntries(response.headers.entries());
-			if (!headers["Content-Type"] && !headers["content-type"]) {
-				headers["Content-Type"] = "text/plain; charset=utf-8";
+			// Headers iteration yields each Set-Cookie value as its own entry
+			const headers = [...response.headers];
+			if (!response.headers.has("content-type")) {
+				headers.push(["content-type", "text/plain; charset=utf-8"]);
 			}
 
 			const responseMsg: WorkerResponseMessage = {

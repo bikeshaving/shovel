@@ -1,0 +1,87 @@
+{
+	"summary": {
+		"passed": 105,
+		"subtests": 145
+	},
+	"tests": {
+		"service-workers/cache-storage/cache-abort.https.any.js": {
+			"subtests": {
+				"put() followed by abort after headers received should reject with AbortError": "FAIL",
+				"add() followed by abort after headers received should reject with AbortError": "FAIL",
+				"addAll() followed by abort after headers received should reject with AbortError": "FAIL"
+			}
+		},
+		"service-workers/cache-storage/cache-add.https.any.js": {
+			"subtests": {
+				"Cache.add called with no arguments": "FAIL",
+				"Cache.add called with POST request": "FAIL",
+				"Cache.add with 206 response": "FAIL",
+				"Cache.addAll with 206 response": "FAIL",
+				"Cache.addAll with opaque-filtered 206 response": "FAIL",
+				"Cache.addAll with a mix of valid and undefined arguments": "FAIL",
+				"Cache.addAll with a mix of succeeding and failing requests": "FAIL",
+				"Cache.addAll called with the same Request object specified twice": "FAIL",
+				"Cache.addAll should reject when entries are duplicate by vary header": "FAIL",
+				"Cache.addAll should reject when one entry has a vary header matching another entry": "FAIL"
+			}
+		},
+		"service-workers/cache-storage/cache-delete.https.any.js": {
+			"subtests": {
+				"Cache.delete supports ignoreVary": "FAIL"
+			}
+		},
+		"service-workers/cache-storage/cache-keys.https.any.js": {
+			"subtests": {
+				"Cache.keys supports ignoreVary": "FAIL",
+				"Cache.keys with URL containing fragment": "FAIL",
+				"Cache.keys without parameters and VARY entries": "FAIL"
+			}
+		},
+		"service-workers/cache-storage/cache-match.https.any.js": {
+			"subtests": {
+				"Cache.match with URL containing fragment": "FAIL",
+				"cors-exposed header should be stored correctly.": "FAIL",
+				"MIME type should reflect Content-Type headers of response.": "FAIL",
+				"Cache.match ignores vary headers on opaque response.": "FAIL"
+			}
+		},
+		"service-workers/cache-storage/cache-matchAll.https.any.js": {
+			"subtests": {
+				"Cache.matchAll supports ignoreVary": "FAIL",
+				"Cache.matchAll with URL containing fragment": "FAIL",
+				"Cache.matchAll with responses containing \"Vary\" header": "FAIL",
+				"Cache.matchAll with multiple vary pairs": "FAIL"
+			}
+		},
+		"service-workers/cache-storage/cache-put.https.any.js": {
+			"subtests": {
+				"Cache.put with synthetic 206 response": "FAIL",
+				"Cache.put with HTTP 206 response": "FAIL",
+				"Cache.put with opaque-filtered HTTP 206 response": "FAIL",
+				"Cache.put called multiple times with request URLs that differ only by a fragment": "FAIL",
+				"Cache.put with a non-HTTP/HTTPS request": "FAIL",
+				"Cache.put with a non-GET request": "FAIL",
+				"Cache.put with a POST request": "FAIL",
+				"getReader() after Cache.put": "FAIL",
+				"Cache.put with a VARY:* Response": "FAIL",
+				"Cache.put with an embedded VARY:* Response": "FAIL",
+				"Cache.put with a VARY:* opaque response should not reject": "FAIL"
+			}
+		},
+		"service-workers/cache-storage/cache-storage-buckets.https.any.js": {
+			"harness": "ERROR"
+		},
+		"service-workers/cache-storage/cache-storage-match.https.any.js": {
+			"subtests": {
+				"CacheStorageMatch from one of many caches by name": "FAIL",
+				"CacheStorageMatch with empty cache name provided": "FAIL"
+			}
+		},
+		"service-workers/cache-storage/cache-storage.https.any.js": {
+			"subtests": {
+				"CacheStorage.open with no arguments": "FAIL",
+				"CacheStorage.open with existing cache": "FAIL"
+			}
+		}
+	}
+}
