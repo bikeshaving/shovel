@@ -476,6 +476,15 @@ export class ShovelWebSocketDO extends DurableObject {
 		reason: string,
 		wasClean: boolean,
 	): Promise<void> {
+		// Complete the closing handshake. Before compatibility date 2026-04-07
+		// workerd does not answer a client's close frame for hibernatable
+		// sockets, so the client would wait and then see 1006.
+		try {
+			// 1005 and 1006 are reserved and can't be sent in a close frame
+			ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
+		} catch (_err) {
+			// Already closed
+		}
 		const registration = await this.#ensureRuntime();
 		const id = this.#connectionId(ws);
 		if (!id) return;
