@@ -33,13 +33,15 @@ router.use(assets({
 Assets are processed during build with import attributes:
 
 ```javascript
-// Import assets with assetBase directive
-import logo from './logo.svg' with { assetBase: '/assets/' };
+// Import assets with type: 'asset' and an assetBase
+import logo from './logo.svg' with { type: 'asset', assetBase: '/assets/' };
 // → Returns: "/assets/logo-a1b2c3d4.svg"
 
-import favicon from './favicon.ico' with { assetBase: '/', assetName: 'favicon.ico' };
+import favicon from './favicon.ico' with { type: 'asset', assetBase: '/', assetName: 'favicon.ico' };
 // → Returns: "/favicon.ico"
 ```
+
+`type: 'asset'` is optional at build time (`assetBase` alone also works), but with TypeScript 7.1+ it lets one ambient declaration type every asset import as a URL string. See the [assets reference](https://github.com/bikeshaving/shovel/blob/main/docs/reference/assets.md#typescript).
 
 The build process:
 1. Rewrites file name according to assetName, hashing by default: `logo.svg` → `logo-a1b2c3d4.svg`

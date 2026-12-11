@@ -136,12 +136,14 @@ requestId.run(crypto.randomUUID(), async () => {
 Import any file and get its production URL with content hashing:
 
 ```javascript
-import styles from "./styles.css" with {assetBase: "/assets"};
-import logo from "./logo.png" with {assetBase: "/assets"};
+import styles from "./styles.css" with {type: "asset", assetBase: "/assets"};
+import client from "./client.ts" with {type: "asset", assetBase: "/assets"};
 
 // styles = "/assets/styles-a1b2c3d4.css"
-// logo = "/assets/logo-e5f6g7h8.png"
+// client = "/assets/client-e5f6g7h8.js"
 ```
+
+With TypeScript 7.1+, one ambient declaration types every `type: "asset"` import as a URL string, `.ts` entry points included. See the [assets reference](docs/reference/assets.md#typescript).
 
 At build time, Shovel:
 - Copies assets to the output directory with content hashes

@@ -1,14 +1,12 @@
 /**
- * Tests for the cache WPT test runner
- *
- * This file runs the WPT-based cache tests against MemoryCache
- * to verify the test runner works correctly.
+ * Runs the hand-written cache contract tests against MemoryCache. The Web
+ * Platform Tests themselves run from cache-wpt.test.ts.
  */
 
 import {runCacheTests} from "../src/runners/cache.js";
 import {MemoryCache} from "../../cache/src/memory.js";
 
-// Run WPT cache tests against MemoryCache
+// Run the contract tests against MemoryCache
 runCacheTests("MemoryCache", {
 	createCache: (name) => new MemoryCache(name),
 	cleanup: async () => {

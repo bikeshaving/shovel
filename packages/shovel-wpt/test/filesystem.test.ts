@@ -1,8 +1,6 @@
 /**
- * Tests for the filesystem WPT test runner
- *
- * This file runs the WPT-based filesystem tests against MemoryDirectory and NodeFSDirectory
- * to verify the test runner works correctly.
+ * Runs the hand-written filesystem contract tests against MemoryDirectory and
+ * NodeFSDirectory. The Web Platform Tests themselves run from fs-wpt.test.ts.
  */
 
 import {runFilesystemTests} from "../src/runners/filesystem.js";
@@ -12,7 +10,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
 
-// Run WPT filesystem tests against MemoryDirectory
+// Run the contract tests against MemoryDirectory
 runFilesystemTests("MemoryDirectory", {
 	getDirectory: () => new MemoryDirectory("test-root"),
 	cleanup: async () => {
@@ -20,7 +18,7 @@ runFilesystemTests("MemoryDirectory", {
 	},
 });
 
-// Run WPT filesystem tests against NodeFSDirectory
+// Run the contract tests against NodeFSDirectory
 let nodeDirectoryTestDir: string | null = null;
 
 runFilesystemTests("NodeFSDirectory", {

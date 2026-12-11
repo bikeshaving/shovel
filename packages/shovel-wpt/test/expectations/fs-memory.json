@@ -1,0 +1,177 @@
+{
+	"summary": {
+		"passed": 92,
+		"subtests": 213
+	},
+	"tests": {
+		"fs/FileSystemBaseHandle-IndexedDB.https.any.js": {
+			"subtests": {
+				"Store handle in IndexedDB and read from pending transaction.": "FAIL",
+				"Store handle in IndexedDB and read from new transaction.": "FAIL",
+				"Store handles and blobs in IndexedDB.": "FAIL",
+				"Store handle in IndexedDB and read using a cursor.": "FAIL",
+				"Store handle in IndexedDB using inline keys.": "FAIL",
+				"Store and retrieve the root directory from IndexedDB.": "FAIL"
+			}
+		},
+		"fs/FileSystemBaseHandle-buckets.https.any.js": {
+			"harness": "ERROR"
+		},
+		"fs/FileSystemBaseHandle-getUniqueId.https.any.js": {
+			"subtests": {
+				"identical directory handles return the same ID": "FAIL",
+				"different directories return different IDs": "FAIL",
+				"different handles for the same directory return the same ID": "FAIL",
+				"identical file handles return the same unique ID": "FAIL",
+				"different files return different IDs": "FAIL",
+				"different handles for the same file return the same ID": "FAIL",
+				"two files of the same name in different directories return different IDs": "FAIL",
+				"a file and a directory return different IDs": "FAIL",
+				"a file and a directory of the same path return different IDs": "FAIL",
+				"unique ID of a file handle does not change after writes": "FAIL",
+				"unique ID is in GUID version 4 format": "FAIL"
+			}
+		},
+		"fs/FileSystemBaseHandle-remove.https.any.js": {
+			"subtests": {
+				"remove() to remove a file": "FAIL",
+				"remove() on an already removed file should fail": "FAIL",
+				"remove() to remove an empty directory": "FAIL",
+				"remove() on an already removed directory should fail": "FAIL",
+				"remove() on a non-empty directory should fail": "FAIL",
+				"remove() on a directory recursively should delete all sub-items": "FAIL",
+				"remove() on a file should ignore the recursive option": "FAIL",
+				"remove() while the file has an open writable fails": "FAIL",
+				"can remove the root of a sandbox file system": "FAIL"
+			}
+		},
+		"fs/FileSystemDirectoryHandle-removeEntry.https.any.js": {
+			"subtests": {
+				"removeEntry() with a path separator should fail.": "FAIL",
+				"removeEntry() while the file has an open writable fails": "FAIL",
+				"removeEntry() of a directory while a containing file has an open writable fails": "FAIL",
+				"createWritable after removeEntry succeeds but doesnt recreate the file": "FAIL"
+			}
+		},
+		"fs/FileSystemFileHandle-move.https.any.js": {
+			"subtests": {
+				"move(name) to rename a file": "FAIL",
+				"get a handle to a moved file": "FAIL",
+				"move(name) to rename a file the same name": "FAIL",
+				"move(\"\") to rename a file fails": "FAIL",
+				"move(name) can be called multiple times": "FAIL",
+				"move(name) with a name with path separators should fail": "FAIL",
+				"move(name) while the file has an open writable fails": "FAIL",
+				"move(name) while the destination file has an open writable fails": "FAIL",
+				"move(name) can overwrite an existing file": "FAIL",
+				"move(dir, name) to rename a file": "FAIL",
+				"move(dir, name) to rename a file the same name": "FAIL",
+				"move(dir) to move a file to a new directory": "FAIL",
+				"move(dir, \"\") to move a file to a new directory fails": "FAIL",
+				"move(dir, name) to move a file to a new directory": "FAIL",
+				"move(dir) can be called multiple times": "FAIL",
+				"move(dir, name) can be called multiple times": "FAIL",
+				"move(dir, name) with a name with invalid characters should fail": "FAIL",
+				"move(dir) while the file has an open writable fails": "FAIL",
+				"move(dir, name) while the file has an open writable fails": "FAIL",
+				"move(dir) while the destination file has an open writable fails": "FAIL",
+				"move(dir) can overwrite an existing file": "FAIL",
+				"move(dir, name) while the destination file has an open writable fails": "FAIL",
+				"move(dir, name) can overwrite an existing file": "FAIL",
+				"FileSystemFileHandles are references, not paths": "FAIL"
+			}
+		},
+		"fs/FileSystemObserver-writable-file-stream.https.tentative.any.js": {
+			"subtests": {
+				"Closing a FileSystemWritableFileStream that's modified the file produces a \"modified\" event": "FAIL",
+				"All FileSystemWritableFileStream methods that aren't closed don't produce events": "FAIL"
+			}
+		},
+		"fs/FileSystemObserver.https.tentative.any.js": {
+			"harness": "ERROR",
+			"subtests": {
+				"Creating a FileSystemObserver from a supported global succeeds": "FAIL",
+				"Calling unobserve() without a corresponding observe() shouldn't throw": "FAIL",
+				"unobserve() is idempotent": "FAIL",
+				"Calling disconnect() without observing shouldn't throw": "FAIL",
+				"disconnect() is idempotent": "FAIL",
+				"observe() fails when file does not exist": "FAIL",
+				"observe() fails when directory does not exist": "FAIL",
+				"Creating a file through FileSystemDirectoryHandle.getFileHandle is reported as an \"appeared\" event if in scope": "FAIL"
+			}
+		},
+		"fs/FileSystemWritableFileStream-piped.https.any.js": {
+			"subtests": {
+				"can be piped to with an ArrayBuffer": "FAIL",
+				"can be piped to with a Blob": "FAIL",
+				"can be piped to with a param object with write command": "FAIL",
+				"can be piped to with a param object with multiple commands": "FAIL"
+			}
+		},
+		"fs/FileSystemWritableFileStream-write.https.any.js": {
+			"subtests": {
+				"write() with WriteParams without position to an empty file": "FAIL",
+				"write() a string to an empty file with zero offset": "FAIL",
+				"write() a blob to an empty file with zero offset": "FAIL",
+				"write() WriteParams without position and string appends": "FAIL",
+				"write() WriteParams without position and blob appends": "FAIL",
+				"write() called with a string and a valid offset": "FAIL",
+				"write() called with a string and a valid offset after seek": "FAIL",
+				"write() called with a blob and a valid offset": "FAIL",
+				"write() called with an offset beyond the end of the file": "FAIL",
+				"atomic writes: truncate() after close() fails": "FAIL",
+				"getWriter() can be used": "FAIL",
+				"WriteParams: truncate missing size param": "FAIL",
+				"WriteParams: write missing data param": "FAIL",
+				"WriteParams: seek missing position param": "FAIL",
+				"write() with an invalid blob to an empty file should reject": "FAIL",
+				"an errored writable stream should reject the next write call": "FAIL"
+			}
+		},
+		"fs/FileSystemWritableFileStream.https.any.js": {
+			"subtests": {
+				"truncate() to shrink a file": "FAIL",
+				"truncate() to grow a file": "FAIL",
+				"createWritable() fails when parent directory is removed": "FAIL",
+				"createWritable({keepExistingData: true}): atomic writable file stream initialized with source contents": "FAIL",
+				"createWritable() can be called on two handles representing the same file": "FAIL",
+				"cursor position: truncate size > offset": "FAIL",
+				"cursor position: truncate size < offset": "FAIL",
+				"commands are queued, stream is unlocked after each operation": "FAIL"
+			}
+		},
+		"fs/idlharness.https.any.js": {
+			"subtests": {
+				"FileSystemHandle interface: existence and properties of interface object": "FAIL",
+				"FileSystemHandle interface object length": "FAIL",
+				"FileSystemHandle interface object name": "FAIL",
+				"FileSystemHandle interface: attribute kind": "FAIL",
+				"FileSystemHandle interface: attribute name": "FAIL",
+				"FileSystemHandle interface: operation isSameEntry(FileSystemHandle)": "FAIL",
+				"FileSystemFileHandle interface: existence and properties of interface object": "FAIL",
+				"FileSystemFileHandle interface object length": "FAIL",
+				"FileSystemFileHandle interface object name": "FAIL",
+				"FileSystemFileHandle interface: operation getFile()": "FAIL",
+				"FileSystemFileHandle interface: operation createWritable(optional FileSystemCreateWritableOptions)": "FAIL",
+				"FileSystemFileHandle interface: member createSyncAccessHandle": "FAIL",
+				"FileSystemDirectoryHandle interface: existence and properties of interface object": "FAIL",
+				"FileSystemDirectoryHandle interface object length": "FAIL",
+				"FileSystemDirectoryHandle interface object name": "FAIL",
+				"FileSystemDirectoryHandle interface: operation getFileHandle(USVString, optional FileSystemGetFileOptions)": "FAIL",
+				"FileSystemDirectoryHandle interface: operation getDirectoryHandle(USVString, optional FileSystemGetDirectoryOptions)": "FAIL",
+				"FileSystemDirectoryHandle interface: operation removeEntry(USVString, optional FileSystemRemoveOptions)": "FAIL",
+				"FileSystemDirectoryHandle interface: operation resolve(FileSystemHandle)": "FAIL",
+				"FileSystemWritableFileStream interface: existence and properties of interface object": "FAIL",
+				"FileSystemWritableFileStream interface object length": "FAIL",
+				"FileSystemWritableFileStream interface object name": "FAIL",
+				"FileSystemWritableFileStream interface: existence and properties of interface prototype object": "FAIL",
+				"FileSystemWritableFileStream interface: existence and properties of interface prototype object's \"constructor\" property": "FAIL",
+				"FileSystemWritableFileStream interface: existence and properties of interface prototype object's @@unscopables property": "FAIL",
+				"FileSystemWritableFileStream interface: operation write(FileSystemWriteChunkType)": "FAIL",
+				"FileSystemWritableFileStream interface: operation seek(unsigned long long)": "FAIL",
+				"FileSystemWritableFileStream interface: operation truncate(unsigned long long)": "FAIL",
+				"StorageManager interface: operation getDirectory()": "FAIL"
+			}
+		}
+	}
+}

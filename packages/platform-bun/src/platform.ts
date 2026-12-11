@@ -183,7 +183,7 @@ export function getESBuildConfig(): ESBuildConfig {
 		// Only scheme-prefixed builtins here — esbuild's `platform: "node"`
 		// auto-externalizes real Node builtins. Spreading `builtinModules`
 		// under Bun pulls in `ws`/`undici` which we want bundled.
-		external: ["node:*", "bun", "bun:*"],
+		external: ["node:*", "bun", "bun:*", "better-sqlite3"],
 	};
 }
 
@@ -217,6 +217,11 @@ export function getDefaults(): PlatformDefaults {
 				export: "NodeFSDirectory",
 				path: "[tmpdir]",
 			},
+		},
+		indexedDB: {
+			module: "@b9g/indexeddb/sqlite",
+			export: "SQLiteBackend",
+			path: "[outdir]/data",
 		},
 	};
 }

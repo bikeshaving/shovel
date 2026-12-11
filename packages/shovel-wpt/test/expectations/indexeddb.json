@@ -1,0 +1,54 @@
+{
+	"summary": {
+		"passed": 1505,
+		"subtests": 1519
+	},
+	"tests": {
+		"IndexedDB/bindings-inject-keys-bypass.any.js": {
+			"subtests": {
+				"Returning keys to script should bypass prototype setters": "FAIL"
+			}
+		},
+		"IndexedDB/bindings-inject-values-bypass.any.js": {
+			"subtests": {
+				"Returning values to script should bypass prototype chain": "FAIL",
+				"Returning values to script should bypass prototype setters": "FAIL"
+			}
+		},
+		"IndexedDB/blob-contenttype.any.js": {
+			"subtests": {
+				"Ensure that content type round trips when reading blob data": "FAIL"
+			}
+		},
+		"IndexedDB/idlharness.any.js": {
+			"subtests": {
+				"Window interface: attribute indexedDB": "FAIL"
+			}
+		},
+		"IndexedDB/storage-buckets.https.any.js": {
+			"harness": "ERROR"
+		},
+		"IndexedDB/structured-clone.any.js?101-last": {
+			"harness": "ERROR",
+			"subtests": {
+				"DOMMatrix: [object DOMMatrix]": "FAIL",
+				"DOMMatrixReadOnly: [object DOMMatrixReadOnly]": "FAIL",
+				"DOMPoint: [object DOMPoint]": "FAIL",
+				"DOMPointReadOnly: [object DOMPointReadOnly]": "FAIL",
+				"DOMRect: [object DOMRect]": "FAIL",
+				"DOMRectReadOnly: [object DOMRectReadOnly]": "FAIL",
+				"ImageData: [object Object]": "FAIL"
+			}
+		},
+		"IndexedDB/transaction-deactivation-timing.any.js": {
+			"subtests": {
+				"Deactivation of new transactions happens at end of invocation": "FAIL"
+			}
+		},
+		"IndexedDB/transaction-lifetime.any.js": {
+			"subtests": {
+				"No Blocked event": "FAIL"
+			}
+		}
+	}
+}

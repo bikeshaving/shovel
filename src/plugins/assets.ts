@@ -14,16 +14,18 @@
  * });
  *
  * // In your app code - default hashed filename:
- * import logo from './logo.svg' with { assetBase: '/assets/' };
+ * import logo from './logo.svg' with { type: 'asset', assetBase: '/assets/' };
  * // Returns: "/assets/logo-abc123def456.svg"
  *
  * // For well-known files, use assetName to control the output filename:
- * import favicon from './favicon.ico' with { assetBase: '/', assetName: 'favicon.ico' };
+ * import favicon from './favicon.ico' with { type: 'asset', assetBase: '/', assetName: 'favicon.ico' };
  * // Returns: "/favicon.ico"
  *
  * // assetName supports [name] and [ext] placeholders:
- * import img from './photo.png' with { assetBase: '/images/', assetName: '[name].[ext]' };
+ * import img from './photo.png' with { type: 'asset', assetBase: '/images/', assetName: '[name].[ext]' };
  * // Returns: "/images/photo.png"
+ *
+ * // type: 'asset' is optional; { assetBase } alone also marks an asset import.
  */
 
 import {readFileSync, writeFileSync, mkdirSync, existsSync} from "fs";
@@ -153,6 +155,42 @@ function normalizePath(basePath: string): string {
 }
 
 /**
+ * Import attribute value that marks an import as an asset import.
+ *
+ * `type: "asset"` is optional at build time (an `assetBase` attribute alone
+ * also marks an asset import), but it lets TypeScript 7.1+ type the import
+ * through an attributed ambient module declaration:
+ *
+ *   declare module "*" with {type: "asset"} {
+ *     const url: string;
+ *     export default url;
+ *   }
+ */
+export const ASSET_IMPORT_TYPE = "asset";
+
+/**
+ * Get the assetBase of an asset import from its import attributes.
+ *
+ * @returns the assetBase string for asset imports, undefined for imports that
+ * are not asset imports, or an Error for `type: "asset"` imports that lack a
+ * usable assetBase.
+ */
+export function getAssetBase(
+	attributes: Record<string, string> | undefined,
+): string | undefined | Error {
+	const assetBase = attributes?.assetBase;
+	if (typeof assetBase === "string" && assetBase) {
+		return assetBase;
+	} else if (attributes?.type === ASSET_IMPORT_TYPE) {
+		return new Error(
+			`Asset imports with type: "${ASSET_IMPORT_TYPE}" require an assetBase attribute, e.g. with {type: "${ASSET_IMPORT_TYPE}", assetBase: "/assets/"}`,
+		);
+	}
+
+	return undefined;
+}
+
+/**
  * ESBuild/Bun plugin for importing assets as URLs with manifest generation
  *
  * @param options - Plugin configuration options
@@ -196,8 +234,12 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 
 			// Intercept all imports
 			build.onLoad({filter: /.*/}, async (args: any) => {
-				// Only process imports with { assetBase: 'base-path' }
-				if (!args.with?.assetBase || typeof args.with.assetBase !== "string") {
+				// Only process asset imports: { type: 'asset', assetBase: 'base-path' }
+				// or the older form with only { assetBase: 'base-path' }
+				const assetBase = getAssetBase(args.with);
+				if (assetBase instanceof Error) {
+					return {errors: [{text: assetBase.message}]};
+				} else if (assetBase === undefined) {
 					return null; // Let other loaders handle it
 				}
 
@@ -420,7 +462,7 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 
 						// Write out any other output files (fonts, images referenced in CSS)
 						// These are placed relative to the CSS file location
-						const basePath = normalizePath(args.with.assetBase);
+						const basePath = normalizePath(assetBase);
 						const cssOutputDir = join(outDir, "public", basePath);
 						if (!existsSync(cssOutputDir)) {
 							mkdirSync(cssOutputDir, {recursive: true});
@@ -476,7 +518,7 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 					}
 
 					// Generate public URL using the base path from import attribute
-					const basePath = normalizePath(args.with.assetBase);
+					const basePath = normalizePath(assetBase);
 					const publicURL = `${basePath}${filename}`;
 
 					// Output directory: {outDir}/public/{assetBase}/

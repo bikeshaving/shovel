@@ -194,7 +194,7 @@ export function getESBuildConfig(): ESBuildConfig {
 		// `builtinModules` from `node:module`: under Bun that list contains
 		// non-Node packages ("ws", "undici", "bun:*") which would silently
 		// mark them external and cause runtime module-not-found errors.
-		external: ["node:*"],
+		external: ["node:*", "better-sqlite3"],
 		define: {
 			// Node.js doesn't support import.meta.env, alias to process.env
 			"import.meta.env": "process.env",
@@ -232,6 +232,11 @@ export function getDefaults(): PlatformDefaults {
 				export: "NodeFSDirectory",
 				path: "[tmpdir]",
 			},
+		},
+		indexedDB: {
+			module: "@b9g/indexeddb/sqlite",
+			export: "SQLiteBackend",
+			path: "[outdir]/data",
 		},
 	};
 }

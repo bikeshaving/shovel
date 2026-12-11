@@ -320,8 +320,9 @@ for (const combo of ALL_COMBOS) {
 
 			test("server imports client bundle through asset pipeline", () => {
 				const server = project.readFile(`src/server.${ext}`);
-				expect(server).toContain(`from "./client.${ext}"`);
-				expect(server).toContain("assetBase");
+				expect(server).toContain(
+					`from "./client.${ext}" with {type: "asset", assetBase: "/assets/"}`,
+				);
 			});
 
 			if (combo.template === "full-stack") {

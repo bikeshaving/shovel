@@ -1,0 +1,123 @@
+name: Release
+
+# Publishing a GitHub Release stages one package of this repository on npm,
+# with provenance. CI can only stage: the version is uploaded in a state that
+# cannot be installed, and it goes live only when a person runs
+# `npm stage approve <id>`, which always asks for 2FA.
+#
+# The tag names the package:
+#   v1.2.3            @b9g/shovel, from the repository root
+#   indexeddb-v1.2.3  the package in packages/indexeddb, and so on
+# A version with a prerelease suffix, such as 1.2.3-rc.1, is staged under the
+# `next` dist-tag, so `latest` does not move.
+#
+# The job waits on the `npm` environment until a required reviewer approves
+# it. Restrict each package's npm trusted publisher to staged publishing, so
+# that this workflow cannot make a version live by itself.
+#
+# Packages build with libuild 0.1, which has no `stage` command. Staging is
+# what `libuild stage` would do: build, then `npm stage publish` inside dist/,
+# where libuild has already replaced workspace: ranges with real versions.
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  stage:
+    name: Stage on npm
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+
+    # The Redis packages' tests need a server, as in ci.yml
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing needs npm 11.5.1 or later, and staged publishing
+      # 11.15 or later.
+      - run: npm install -g npm@latest
+
+      # The tag reaches the shell through env, never by interpolation.
+      - name: Find the package and check the tag matches its version
+        id: package
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          NAME="${TAG%-v*}"
+          if [ "$NAME" = "$TAG" ]; then
+            DIR=.
+            VERSION="${TAG#v}"
+          else
+            DIR="packages/$NAME"
+            VERSION="${TAG##*-v}"
+          fi
+
+          if [ ! -f "$DIR/package.json" ]; then
+            echo "Tag $TAG names no package: $DIR/package.json is missing"
+            exit 1
+          fi
+
+          if [ "$(node -p "require('./$DIR/package.json').private === true")" = "true" ]; then
+            echo "Tag $TAG names a private package"
+            exit 1
+          fi
+
+          PKG="$(node -p "require('./$DIR/package.json').version")"
+          if [ "$VERSION" != "$PKG" ]; then
+            echo "Tag $TAG does not match version $PKG in $DIR"
+            exit 1
+          fi
+
+          case "$VERSION" in
+            *-*) DIST_TAG=next ;;
+            *) DIST_TAG=latest ;;
+          esac
+
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "dist-tag=$DIST_TAG" >> "$GITHUB_OUTPUT"
+
+      - run: bun link && bun install --frozen-lockfile
+
+      # Every package, since packages build against each other's dist/
+      - run: bun run build
+
+      # The package's own tests. The full suite, with its Redis service and
+      # browsers, has already passed in CI on main.
+      - name: Test the package
+        if: steps.package.outputs.dir != '.'
+        working-directory: ${{ steps.package.outputs.dir }}
+        run: |
+          if [ -d test ]; then
+            bun test
+          fi
+
+      - name: Stage
+        working-directory: ${{ steps.package.outputs.dir }}/dist
+        env:
+          DIST_TAG: ${{ steps.package.outputs.dist-tag }}
+        run: npm stage publish --provenance --access public --tag "$DIST_TAG"

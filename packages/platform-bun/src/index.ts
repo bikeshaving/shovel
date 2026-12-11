@@ -583,7 +583,7 @@ process.on("SIGTERM", handleShutdown);
 			// auto-externalizes real Node builtins. Spreading `builtinModules`
 			// under Bun pulls in `ws`/`undici` which we want bundled so the
 			// WebSocket bridge ships in the worker output.
-			external: ["node:*", "bun", "bun:*"],
+			external: ["node:*", "bun", "bun:*", "better-sqlite3"],
 		};
 	}
 
@@ -617,6 +617,11 @@ process.on("SIGTERM", handleShutdown);
 					export: "NodeFSDirectory",
 					path: "[tmpdir]",
 				},
+			},
+			indexedDB: {
+				module: "@b9g/indexeddb/sqlite",
+				export: "SQLiteBackend",
+				path: "[outdir]/data",
 			},
 		};
 	}

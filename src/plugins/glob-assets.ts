@@ -19,6 +19,7 @@
 import {globSync} from "glob";
 import {posix} from "path";
 import type * as ESBuild from "esbuild";
+import {getAssetBase} from "./assets.js";
 
 const GLOB_NAMESPACE = "shovel-glob-assets";
 
@@ -47,7 +48,12 @@ export function globAssetsPlugin(): ESBuild.Plugin {
 		setup(build) {
 			// Intercept imports with glob patterns and assetBase attribute
 			build.onResolve({filter: /\*/}, (args) => {
-				if (!args.with?.assetBase) return null;
+				const assetBase = getAssetBase(args.with);
+				if (assetBase instanceof Error) {
+					return {errors: [{text: assetBase.message}]};
+				} else if (assetBase === undefined) {
+					return null;
+				}
 
 				return {
 					path: args.path,

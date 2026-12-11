@@ -651,7 +651,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(assets());
@@ -719,7 +719,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(assets());
@@ -799,7 +799,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(assets());
@@ -891,7 +891,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(assets());
@@ -978,7 +978,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(assets());
@@ -1085,7 +1085,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(logger());
@@ -1180,7 +1180,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(logger());
@@ -1278,7 +1278,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(logger());
@@ -1391,7 +1391,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(logger());
@@ -1497,7 +1497,7 @@ ${
 		? `// @ts-expect-error — asset URL resolved by Shovel build system
 `
 		: ""
-}import clientUrl from "./client.${ext}" with {assetBase: "/assets/"};
+}import clientUrl from "./client.${ext}" with {type: "asset", assetBase: "/assets/"};
 
 const router = new Router();
 router.use(logger());

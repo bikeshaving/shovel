@@ -1,7 +1,7 @@
 {
   "name": "@b9g/shovel-wpt",
   "version": "0.1.0",
-  "description": "Web Platform Tests runner for Shovel packages. Runs vendored WPT tests against Cache and FileSystem implementations.",
+  "description": "Web Platform Tests runner for Shovel packages. Runs WPT with the real testharness.js against the IndexedDB, File System and Cache implementations, plus hand-written contract tests.",
   "type": "module",
   "scripts": {
     "build": "libuild build --save",
