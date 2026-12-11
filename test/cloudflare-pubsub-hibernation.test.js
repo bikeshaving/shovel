@@ -183,6 +183,20 @@ test("the control plane is not reachable over fetch", async () => {
 	// only — a fetch-based publish route would let outside clients inject
 	// messages into every subscribed socket.
 	await withMiniflare(async ({mf}) => {
+		const psNs = await mf.getDurableObjectNamespace("SHOVEL_PUBSUB");
+		const psStub = psNs.get(psNs.idFromName("pubsub"));
+		for (const path of ["/publish", "/subscribe", "/unsubscribe"]) {
+			const res = await psStub.fetch(`http://internal${path}`, {
+				method: "POST",
+				headers: {"Content-Type": "application/json"},
+				body: JSON.stringify({channel: "room:a", data: "x", doId: "y"}),
+			});
+			await res.text();
+			expect(res.status).toBeGreaterThanOrEqual(400);
+		}
+
+		// Last: when workerd rejects the forged upgrade, Miniflare's proxy
+		// connections are reset, and later requests in this process can fail
 		const wsNs = await mf.getDurableObjectNamespace("SHOVEL_WS");
 		const wsStub = wsNs.get(wsNs.idFromName("shovel-ws"));
 		// workerd may reject POST+Upgrade at the HTTP layer (thrown error) or
@@ -199,16 +213,5 @@ test("the control plane is not reachable over fetch", async () => {
 			// Rejected before reaching the DO — also not an injection.
 		}
 		expect(injected).toBe(false);
-
-		const psNs = await mf.getDurableObjectNamespace("SHOVEL_PUBSUB");
-		const psStub = psNs.get(psNs.idFromName("pubsub"));
-		for (const path of ["/publish", "/subscribe", "/unsubscribe"]) {
-			const res = await psStub.fetch(`http://internal${path}`, {
-				method: "POST",
-				headers: {"Content-Type": "application/json"},
-				body: JSON.stringify({channel: "room:a", data: "x", doId: "y"}),
-			});
-			expect(res.status).toBeGreaterThanOrEqual(400);
-		}
 	});
 }, 30000);
