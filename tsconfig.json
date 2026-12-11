@@ -16,5 +16,5 @@
 		"jsxImportSource": "@b9g/crank"
 	},
 	"include": ["src/**/*", "packages/*/src/**/*", "test/**/*", "packages/*/test/**/*", "examples/*/src/**/*", "examples/globals.d.ts"],
-	"exclude": ["node_modules", "**/dist", "packages/shovel-wpt"]
+	"exclude": ["node_modules", "**/dist", "packages/shovel-wpt", "test/fixtures/asset-import-types"]
 }

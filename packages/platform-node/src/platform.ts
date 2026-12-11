@@ -83,8 +83,7 @@ if (config.lifecycle) {
 	// - Multi-worker: uses message loop (supervisor owns the HTTP server)
 	const prodWorkerCode = `// Node.js Production Worker
 import {parentPort} from "node:worker_threads";
-import {getLogger} from "@logtape/logtape";
-import {configureLogging, initWorkerRuntime, runLifecycle, startWorkerMessageLoop, dispatchRequest} from "@b9g/platform/runtime";
+import {getLogger, configureLogging, initWorkerRuntime, runLifecycle, startWorkerMessageLoop, dispatchRequest} from "@b9g/platform/runtime";
 import NodePlatform from "@b9g/platform-node";
 import {config} from "shovel:config";
 
@@ -139,10 +138,8 @@ if (config.lifecycle) {
 
 	// Production: supervisor + worker
 	const supervisorCode = `// Node.js Production Supervisor
-import {Worker} from "@b9g/node-webworker";
-import {getLogger} from "@logtape/logtape";
-import {configureLogging} from "@b9g/platform/runtime";
-import NodePlatform from "@b9g/platform-node";
+import {getLogger, configureLogging} from "@b9g/platform/runtime";
+import NodePlatform, {NodeWebWorker as Worker} from "@b9g/platform-node";
 import {config} from "shovel:config";
 
 await configureLogging(config.logging);
@@ -189,7 +186,7 @@ process.on("SIGTERM", handleShutdown);
 export function getESBuildConfig(): ESBuildConfig {
 	return {
 		platform: "node",
-		external: ["node:*", ...builtinModules],
+		external: ["node:*", "better-sqlite3", ...builtinModules],
 		define: {
 			// Node.js doesn't support import.meta.env, alias to process.env
 			"import.meta.env": "process.env",
@@ -227,6 +224,11 @@ export function getDefaults(): PlatformDefaults {
 				export: "NodeFSDirectory",
 				path: "[tmpdir]",
 			},
+		},
+		indexedDB: {
+			module: "@b9g/indexeddb/sqlite",
+			export: "SQLiteBackend",
+			path: "[outdir]/data",
 		},
 	};
 }

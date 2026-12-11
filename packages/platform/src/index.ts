@@ -143,6 +143,8 @@ export interface PlatformDefaults {
 	directories?: Record<string, ResourceDefault>;
 	/** Default cache configuration (e.g., memory cache) */
 	caches?: Record<string, ResourceDefault>;
+	/** Default IndexedDB configuration */
+	indexedDB?: ResourceDefault;
 }
 
 /**
@@ -327,7 +329,7 @@ interface WorkerResponse extends WorkerMessage {
 	response: {
 		status: number;
 		statusText: string;
-		headers: Record<string, string>;
+		headers: [string, string][]; // Entries, so repeated Set-Cookie survives
 		body: ArrayBuffer; // Zero-copy transfer from worker
 	};
 	requestID: number;

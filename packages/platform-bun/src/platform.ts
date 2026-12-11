@@ -74,8 +74,7 @@ startWorkerMessageLoop({registration, databases});
 	// Worker code for production (with message handling for supervisor communication)
 	const prodWorkerCode = `// Bun Production Worker
 import BunPlatform from "@b9g/platform-bun";
-import {getLogger} from "@logtape/logtape";
-import {configureLogging, initWorkerRuntime, runLifecycle, dispatchRequest} from "@b9g/platform/runtime";
+import {getLogger, configureLogging, initWorkerRuntime, runLifecycle, dispatchRequest} from "@b9g/platform/runtime";
 import {config} from "shovel:config";
 
 await configureLogging(config.logging);
@@ -122,8 +121,7 @@ logger.info("Worker started", {port: config.port});
 
 	// Production: supervisor + worker
 	const supervisorCode = `// Bun Production Supervisor
-import {getLogger} from "@logtape/logtape";
-import {configureLogging} from "@b9g/platform/runtime";
+import {getLogger, configureLogging} from "@b9g/platform/runtime";
 import BunPlatform from "@b9g/platform-bun";
 import {config} from "shovel:config";
 
@@ -164,7 +162,7 @@ process.on("SIGTERM", handleShutdown);
 export function getESBuildConfig(): ESBuildConfig {
 	return {
 		platform: "node",
-		external: ["node:*", "bun", "bun:*", ...builtinModules],
+		external: ["node:*", "bun", "bun:*", "better-sqlite3", ...builtinModules],
 	};
 }
 
@@ -198,6 +196,11 @@ export function getDefaults(): PlatformDefaults {
 				export: "NodeFSDirectory",
 				path: "[tmpdir]",
 			},
+		},
+		indexedDB: {
+			module: "@b9g/indexeddb/sqlite",
+			export: "SQLiteBackend",
+			path: "[outdir]/data",
 		},
 	};
 }

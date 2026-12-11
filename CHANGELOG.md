@@ -2,6 +2,55 @@
 
 All notable changes to Shovel will be documented in this file.
 
+## Unreleased
+
+### Breaking Changes
+
+- **`@b9g/assets/global.d.ts` is removed** — the file of ambient declarations that typed `*.css`, `*.svg` and other imports as URL strings is no longer published. Ambient declarations are global to a program, so they belong in the application: declare the file types you import in your own project, or with TypeScript 7.1+ use the single `with {type: "asset"}` declaration below. The file's catch-all `declare module "*"` also mistyped every attributed import under TypeScript 7.1, such as `with {type: "json"}`. See [Assets reference](docs/reference/assets.md#typescript).
+- **`trailingSlash()` no longer normalizes paths starting with `//`** — a path such as `//foo/` is left alone, because the redirect would leave the origin. Otherwise it behaves as before: it only redirects when the request would be a 404, wherever it is declared. ([#121](https://github.com/bikeshaving/shovel/pull/121))
+
+### Features
+
+- **`@b9g/indexeddb`** — a new package: the IndexedDB API for runtimes that lack it. It passes 1,505 of the 1,519 subtests that the Web Platform Tests report for it, run with the suite's own harness; the gaps are listed in the package README. `MemoryBackend` keeps data in memory and `SQLiteBackend` (`@b9g/indexeddb/sqlite`) keeps it in SQLite files through `bun:sqlite` on Bun and `node:sqlite` on Node 22.13 and later, falling back to `better-sqlite3` on older Node. On Node, the SQLite backend does not yet keep `Blob` values. The main entry and the memory backend import no Node modules, so they also load in a browser-like realm. A backend supplies its own value codec, so other storage can be plugged in through `IDBBackend`. On Bun and Node, `self.indexedDB` is installed with the SQLite backend by default; the `indexedDB` key in `shovel.json` selects another. ([#52](https://github.com/bikeshaving/shovel/issues/52), [#53](https://github.com/bikeshaving/shovel/pull/53))
+- **`type: "asset"` import attribute** — `import client from "./client.ts" with {type: "asset", assetBase: "/assets/"}` marks an asset import. With TypeScript 7.1+, one ambient declaration in your project, `declare module "*" with {type: "asset"} { const url: string; export default url; }`, types every such import as a URL string, including `.ts` entry points that TypeScript otherwise typed as the module's own exports. Imports with only `assetBase` keep working as before; `type: "asset"` without `assetBase` is a build error. `create-shovel` templates now emit `type: "asset"`. See [Assets reference](docs/reference/assets.md#typescript).
+- **`router.connect(navigation, render)`** — connects a router to the browser's Navigation API, so it answers navigations on the client. A navigation that matches a route becomes a request handled as `handle()` would, so the router's middleware runs in the browser; a route with no handler is sent on to the server with `fetch`, and the response goes to `render`. A redirect that comes back with the response is shown at its target without a second request. Where the browser has precommit handlers, the URL changes once the response is in; otherwise, and for back and forward, it changes first. The router's own redirects are applied without a request, and everything else is left to the browser as an ordinary page load, reloads included. `router.resolve(url, method?)` reports the redirect or route for a URL without running handlers. There is no History API fallback; without the Navigation API every navigation is a page load. ([#86](https://github.com/bikeshaving/shovel/issues/86), [#121](https://github.com/bikeshaving/shovel/pull/121))
+- **`@b9g/router` routes and redirects are serializable** — `router.toJSON()` returns the router's routes and redirects in declaration order, and `Router.fromJSON()` rebuilds a match-only router from it, for example on the client. `redirect(from, to, {status?, fallback?})` and `router.redirect()` declare redirects as data, from a pattern (`/old/:id` to `/new/:id`) or a `RegExp` (`$1`). A redirect answers before any route, like middleware that returns a response; with `fallback: true` it lets the rest of the chain run and only applies when the result is a 404. `trailingSlash()` is now a fallback redirect, so it serializes too. Captures can't change the origin a redirect's target was written for, and the router refuses a redirect that its own redirects would lead back around in a loop, logging an error instead. `mount()` now carries a subrouter's redirects over and keeps its declaration order. A route declared with `{serialize: false}`, or a subrouter mounted with it, is left out of `toJSON()`. ([#86](https://github.com/bikeshaving/shovel/issues/86), [#118](https://github.com/bikeshaving/shovel/issues/118), [#124](https://github.com/bikeshaving/shovel/issues/124), [#121](https://github.com/bikeshaving/shovel/pull/121))
+
+- **`@b9g/router` limits pathname length** — `new Router({maxPathLength})`, default 2048 characters. A longer pathname gets `414 URI Too Long` before any matching, which bounds how long a backtracking-prone pattern such as `/*/*/*/end` can take to fail. ([#129](https://github.com/bikeshaving/shovel/pull/129))
+
+### Bug Fixes
+
+- **`MatchPattern` path params win over search params** — in `/users/:id`, a request for `/users/1?id=2` now gives `params.id === "1"`, so a query string can't spoof a path param. The search value stays in `search.groups`. ([#129](https://github.com/bikeshaving/shovel/pull/129))
+
+- **`@b9g/node-webworker` no longer drops early messages** — a message posted right after `new Worker(...)` could arrive while the worker script was still loading, before it had a listener, and was lost. The worker now queues messages until the script registers a `message` listener or sets `onmessage`, then delivers them in order. A worker that awaits a message at top level receives it instead of hanging.
+
+### Dependencies
+
+- `@b9g/node-webworker` 0.2.2
+
+## [0.2.23] - 2026-08-12
+
+### Bug Fixes
+
+- **ASSETS directory enumeration hardened** — `@b9g/platform-cloudflare/directories` no longer imports the `shovel:assets` virtual module from library code, which broke consumers bundling outside a shovel build ("Could not resolve shovel:assets" under plain wrangler/esbuild/Vite); the manifest is registered at worker startup via the new `@b9g/assets/manifest` registry, routed through `@b9g/platform-cloudflare/runtime` so it resolves from the platform package's own dependency context (pnpm-isolated and Yarn PnP layouts included). Enumeration is now indexed (no full-manifest rescan per call), malformed manifests degrade to `NotSupportedError` instead of crashing, file/directory name collisions resolve deterministically to the directory, and `getFileHandle` resolves through the manifest without a network probe — halving ASSETS subrequests for list-then-read walks. ([#109](https://github.com/bikeshaving/shovel/pull/109), [#111](https://github.com/bikeshaving/shovel/pull/111))
+- **Generated node/bun entries no longer bare-import transitive dependencies** — generated worker and supervisor code imported `@logtape/logtape` and `@b9g/node-webworker` directly, which resolves from the user's project root and fails under pnpm-isolated/Yarn-PnP layouts; `getLogger` is now re-exported from `@b9g/platform/runtime` and `NodeWebWorker` from `@b9g/platform-node`. ([#112](https://github.com/bikeshaving/shovel/pull/112))
+- **Asset manifest injection fails closed** — the build-time placeholder replacement is scoped to the build's own emitted bundles, verifies the replaced content before an atomic write-then-rename, covers multiple placeholder occurrences, skips rewriting `dist/` entirely when the build failed, and reports failures once through esbuild's error channel. Previously a missed replacement could ship a worker that throws `ReferenceError` at module evaluation while the build reported success. ([#112](https://github.com/bikeshaving/shovel/pull/112), [#113](https://github.com/bikeshaving/shovel/pull/113), [#115](https://github.com/bikeshaving/shovel/pull/115))
+- **`shovel develop` survives failed rebuilds** — `Bundler.rebuild()` now owns log-and-survive error handling, so a failed manual reload (Ctrl+R) logs instead of killing the dev server. ([#113](https://github.com/bikeshaving/shovel/pull/113))
+
+### Dependencies
+
+- `@b9g/platform-cloudflare` 0.1.19, `@b9g/assets` 0.2.2, `@b9g/platform` 0.1.20, `@b9g/platform-node` 0.1.18, `@b9g/platform-bun` 0.1.18
+
+## [0.2.22] - 2026-08-11
+
+### Features
+
+- **Directory enumeration on Cloudflare ASSETS** — Directories backed by the ASSETS binding (`CloudflareAssetsDirectory`) now support `entries()`/`keys()`/`values()`, powered by the asset manifest the build already bundles into the worker. The standard content-walking idiom — blog indexes, feeds, sitemaps, prerender route lists derived from `content/**` — now runs unchanged on Cloudflare Workers and Pages, with no new config. Enumeration reflects the build's asset snapshot (the same lifetime as the binding itself); outside a shovel build, listing still throws `NotSupportedError` while named reads work as before. ([PR #104](https://github.com/bikeshaving/shovel/pull/104))
+
+### Dependencies
+
+- `@b9g/platform-cloudflare` 0.1.18
+
 ## [0.2.21] - 2026-07-14
 
 ### Security
