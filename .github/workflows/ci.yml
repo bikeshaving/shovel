@@ -113,6 +113,12 @@ jobs:
         with:
           bun-version: latest
 
+      # Some tests run code under Node, and the IndexedDB SQLite backend
+      # needs node:sqlite there (22.13 or later)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       - name: Install dependencies
         run: bun link && bun install
 
