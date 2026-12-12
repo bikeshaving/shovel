@@ -669,11 +669,15 @@ self.addEventListener("fetch", (event) => {
 					"app.js": `
 self.addEventListener("fetch", (event) => {
 	if (event.request.headers.get("upgrade") === "websocket") {
-		const ws = event.upgradeWebSocket();
-		ws.send("welcome");
+		event.upgradeWebSocket();
 		return;
 	}
 	event.respondWith(new Response("http fallback"));
+});
+
+self.addEventListener("websocketopen", (event) => {
+	const ws = event.source;
+	ws.send("welcome");
 });
 self.addEventListener("websocketmessage", (event) => {
 	event.source.send("echo: " + event.data);
@@ -745,15 +749,19 @@ self.addEventListener("websocketmessage", (event) => {
 const ROOM = "room:lobby";
 self.addEventListener("fetch", (event) => {
 	if (event.request.headers.get("upgrade") === "websocket") {
-		const ws = event.upgradeWebSocket();
-		ws.subscribe(ROOM);
-		ws.send(JSON.stringify({type: "welcome", id: ws.id}));
-		new BroadcastChannel(ROOM).postMessage(
-			JSON.stringify({type: "joined", id: ws.id}),
-		);
+		event.upgradeWebSocket();
 		return;
 	}
 	event.respondWith(new Response("ok"));
+});
+
+self.addEventListener("websocketopen", (event) => {
+	const ws = event.source;
+	ws.subscribe(ROOM);
+	ws.send(JSON.stringify({type: "welcome", id: ws.id}));
+	new BroadcastChannel(ROOM).postMessage(
+		JSON.stringify({type: "joined", id: ws.id}),
+	);
 });
 self.addEventListener("websocketmessage", (event) => {
 	let payload = {};
@@ -766,7 +774,7 @@ self.addEventListener("websocketmessage", (event) => {
 });
 self.addEventListener("websocketclose", (event) => {
 	new BroadcastChannel(ROOM).postMessage(
-		JSON.stringify({type: "left", id: event.id}),
+		JSON.stringify({type: "left", id: event.source.id}),
 	);
 });
 					`,
@@ -1167,11 +1175,15 @@ self.addEventListener("fetch", (event) => {
 					"app.js": `
 self.addEventListener("fetch", (event) => {
 	if (event.request.headers.get("upgrade") === "websocket") {
-		const ws = event.upgradeWebSocket();
-		ws.send("hello from pool");
+		event.upgradeWebSocket();
 		return;
 	}
 	event.respondWith(new Response("http ok"));
+});
+
+self.addEventListener("websocketopen", (event) => {
+	const ws = event.source;
+	ws.send("hello from pool");
 });
 self.addEventListener("websocketmessage", (event) => {
 	event.source.send("pool echo: " + event.data);

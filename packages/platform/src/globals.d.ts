@@ -107,59 +107,67 @@ declare global {
 	}
 
 	/**
-	 * Server-side handle to a WebSocket peer connected to the ServiceWorker.
-	 * Returned by `FetchEvent.upgradeWebSocket()` and available as `source` on
-	 * `WebSocketMessageEvent`.
+	 * What a fetch handler accepts a WebSocket upgrade with.
+	 */
+	interface WebSocketUpgradeInit {
+		/**
+		 * Stored with the connection and available as `data` on every
+		 * websocket event's `source`, typically who the user is. It is
+		 * structured-cloned when the upgrade is accepted, so it must be
+		 * cloneable. On Cloudflare it is kept in the socket's hibernation
+		 * attachment, which has a small size limit: store identifiers, not
+		 * documents.
+		 */
+		data?: unknown;
+	}
+
+	/**
+	 * Server-side handle to an open WebSocket connection, the `source` of
+	 * every websocket event.
 	 *
-	 * A stable handle to an accepted WebSocket connection, with
-	 * subscribe/unsubscribe semantics for runtime-mediated BroadcastChannel
-	 * fanout.
-	 *
-	 * References to instances do not survive hibernation — use the handle only
-	 * within the current event handler. To interact with a connection from a
-	 * different handler or context, publish on a channel the connection has
-	 * subscribed to.
-	 *
-	 * `upgradeWebSocket()` must be called synchronously during dispatch (like
-	 * `respondWith()`), and subscriptions should be registered synchronously
-	 * after it — on Cloudflare, hibernation state persists when dispatch
-	 * settles, so a subscribe() parked behind an un-tracked await can be lost.
-	 * Run async work (auth, loading state) BEFORE deciding to upgrade by
-	 * doing it in a respondWith-style wrapper that rejects the upgrade with a
-	 * Response, or after the upgrade via a `websocketmessage` handler.
+	 * Handles do not survive hibernation: use one only within the event
+	 * handler that received it. To reach a connection from anywhere else,
+	 * publish on a BroadcastChannel it has subscribed to.
 	 *
 	 * @example
 	 * self.addEventListener("fetch", (event) => {
 	 *   if (event.request.headers.get("upgrade") === "websocket") {
-	 *     // Synchronous auth (cookie/token parse) — or reject with
-	 *     // event.respondWith(new Response("...", {status: 401})).
-	 *     const userId = parseSession(event.request);
-	 *     if (!userId) {
-	 *       event.respondWith(new Response("Unauthorized", {status: 401}));
-	 *       return;
-	 *     }
-	 *     const ws = event.upgradeWebSocket();
-	 *     ws.subscribe(`user:${userId}`);
-	 *     ws.send(JSON.stringify({type: "welcome", id: ws.id}));
+	 *     event.upgradeWebSocket(authenticate(event.request));
 	 *     return;
 	 *   }
 	 *   event.respondWith(new Response("..."));
 	 * });
+	 *
+	 * async function authenticate(request) {
+	 *   const user = await getUser(request);
+	 *   if (!user) return new Response("Unauthorized", {status: 401});
+	 *   return {data: {userId: user.id}};
+	 * }
+	 *
+	 * self.addEventListener("websocketopen", (event) => {
+	 *   const {userId} = event.source.data;
+	 *   event.source.subscribe(`user:${userId}`);
+	 * });
 	 */
-	interface WebSocketConnection {
-		/**
-		 * Stable, runtime-assigned connection id. Persists across hibernation.
-		 * Use to correlate with `websocketclose`.
-		 */
+	interface WebSocketConnection<Data = unknown> {
+		/** Stable, runtime-assigned connection id. Persists across hibernation. */
 		readonly id: string;
+		/** A copy of the `data` the upgrade was accepted with. */
+		readonly data: Data;
 		/** Send a message on this connection. */
 		send(data: string | ArrayBuffer): void;
 		/** Close this connection. */
 		close(code?: number, reason?: string): void;
 		/**
-		 * Subscribe this connection to a `BroadcastChannel` by name. Any
-		 * message published on that channel is delivered as `send()` on this
-		 * connection. Survives hibernation.
+		 * Subscribe this connection to a BroadcastChannel by name. Every
+		 * message posted on that channel, from any isolate, is sent on this
+		 * connection: strings and binary data as they are, anything else as
+		 * JSON. Survives hibernation.
+		 *
+		 * Socket subscriptions share one namespace with every other
+		 * BroadcastChannel in the app. Prefix the channels sockets use, and
+		 * never subscribe to a name built from unchecked client input: it
+		 * could name a channel the app uses internally.
 		 */
 		subscribe(channel: string): void;
 		/** Remove a subscription. */
@@ -168,27 +176,34 @@ declare global {
 
 	/**
 	 * FetchEvent augmentation for WebSocket upgrades.
-	 *
-	 * Calling `upgradeWebSocket()` marks the fetch event as handled (no
-	 * `respondWith` needed) and initiates the WebSocket handshake. Subsequent
-	 * messages and close events for this connection dispatch to the
-	 * `websocketmessage` / `websocketclose` module-scope handlers.
 	 */
 	interface FetchEvent {
 		/**
-		 * Upgrade this request to a WebSocket connection. Must be called
-		 * during the synchronous portion of the fetch handler (before any
-		 * `await`). Throws if the request does not carry `Upgrade: websocket`.
+		 * Handle this request by upgrading it to a WebSocket, in place of
+		 * `respondWith()`. Like `respondWith()`, it must be called during the
+		 * synchronous part of the handler, and it takes a promise so the
+		 * decision can wait on async work such as authentication. A Response
+		 * rejects the upgrade and is sent instead; anything else accepts it,
+		 * and the connection then dispatches `websocketopen`. Throws if the
+		 * request does not carry `Upgrade: websocket`.
 		 */
-		upgradeWebSocket(): WebSocketConnection;
+		upgradeWebSocket(
+			init?: WebSocketUpgradeInit | Promise<WebSocketUpgradeInit | Response>,
+		): void;
 	}
 
 	/**
-	 * Fired when a message is received on an accepted WebSocket connection.
-	 * `source` is the connection that sent the message; call `source.send()`
-	 * to reply, or publish on a channel the connection subscribes to.
-	 *
-	 * Follows the `ExtendableMessageEvent.source` pattern.
+	 * Fired once an accepted connection is open, before any of its messages.
+	 * Subscribe and send here.
+	 */
+	interface WebSocketOpenEvent extends ExtendableEvent {
+		/** The new connection. */
+		readonly source: WebSocketConnection;
+	}
+
+	/**
+	 * Fired when a message is received on an open connection. Follows the
+	 * `ExtendableMessageEvent.source` pattern.
 	 *
 	 * @example
 	 * self.addEventListener("websocketmessage", (event) => {
@@ -203,17 +218,17 @@ declare global {
 	}
 
 	/**
-	 * Fired when an accepted WebSocket connection closes. After this event,
-	 * all subscriptions for the connection are removed and the id is released.
+	 * Fired when a connection closes. Afterwards its subscriptions are
+	 * removed and its id is released.
 	 *
 	 * @example
 	 * self.addEventListener("websocketclose", async (event) => {
-	 *   await storage.srem("room:lobby", event.id);
+	 *   await storage.srem("room:lobby", event.source.id);
 	 * });
 	 */
 	interface WebSocketCloseEvent extends ExtendableEvent {
-		/** The closed connection's stable id. */
-		readonly id: string;
+		/** The closed connection. Sending on it does nothing. */
+		readonly source: WebSocketConnection;
 		/** Close code, per RFC 6455. */
 		readonly code: number;
 		/** Close reason. */
@@ -240,6 +255,7 @@ declare global {
 		activate: ExtendableEvent;
 		message: ExtendableMessageEvent;
 		messageerror: MessageEvent;
+		websocketopen: WebSocketOpenEvent;
 		websocketmessage: WebSocketMessageEvent;
 		websocketclose: WebSocketCloseEvent;
 	}

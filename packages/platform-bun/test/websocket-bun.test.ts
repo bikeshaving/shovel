@@ -25,7 +25,12 @@ async function startServer(
 	) => void | Promise<void>,
 ): Promise<string> {
 	// Reset listeners between tests
-	for (const type of ["fetch", "websocketmessage", "websocketclose"]) {
+	for (const type of [
+		"fetch",
+		"websocketopen",
+		"websocketmessage",
+		"websocketclose",
+	]) {
 		const existing = (globalThis as any)[`__wsBunTest_${type}`] as
 			| Array<EventListener>
 			| undefined;
@@ -75,7 +80,7 @@ async function startServer(
 }
 
 function addShovelListener(
-	type: "fetch" | "websocketmessage" | "websocketclose",
+	type: "fetch" | "websocketopen" | "websocketmessage" | "websocketclose",
 	handler: EventListener,
 ): void {
 	(globalThis as any).addEventListener(type, handler);
@@ -129,7 +134,10 @@ test("echo: handler sends data back to the sender", async () => {
 test("greeting: connection.send() during upgrade is delivered", async () => {
 	const url = await startServer(() => {
 		addShovelListener("fetch", (event: any) => {
-			const ws = event.upgradeWebSocket();
+			event.upgradeWebSocket();
+		});
+		addShovelListener("websocketopen", (event: any) => {
+			const ws = event.source;
 			ws.send("welcome");
 		});
 	});
@@ -143,7 +151,10 @@ test("greeting: connection.send() during upgrade is delivered", async () => {
 test("subscribe: BC publish routes to subscribed connection", async () => {
 	const url = await startServer(() => {
 		addShovelListener("fetch", (event: any) => {
-			const ws = event.upgradeWebSocket();
+			event.upgradeWebSocket();
+		});
+		addShovelListener("websocketopen", (event: any) => {
+			const ws = event.source;
 			ws.subscribe("room:lobby");
 		});
 	});

@@ -8,10 +8,10 @@ WebSocket functional-events surface:
 
 | API | Used by |
 |---|---|
-| `FetchEvent.upgradeWebSocket()` | accepting the connection |
+| `FetchEvent.upgradeWebSocket({data})` | accepting the connection, naming the user |
+| `websocketopen` event | joining the lobby room and greeting the user |
 | `WebSocketConnection.subscribe(channel)` | joining the lobby room |
-| `WebSocketConnection.send(data)` | greeting the new user |
-| `websocketmessage` event + `event.source.id` | identifying the sender |
+| `websocketmessage` event + `event.source.data` | identifying the sender |
 | `BroadcastChannel.postMessage()` | fanout to every connection in the room |
 | `websocketclose` event | "user left" notification |
 

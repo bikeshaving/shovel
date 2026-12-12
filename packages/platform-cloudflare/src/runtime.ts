@@ -17,7 +17,6 @@ import {
 	ShovelServiceWorkerRegistration,
 	ShovelFetchEvent,
 	type ShovelFetchEventInit,
-	ShovelWebSocketConnection,
 	CustomLoggerStorage,
 	configureLogging,
 	createCacheFactory,
@@ -27,32 +26,10 @@ import {
 	errorToResponse,
 	setBroadcastChannelBackend,
 	kGetConnectionState,
+	kGetUpgradeResult,
 	type ShovelConfig,
 	hasBroadcastChannelBackend,
 } from "@b9g/platform/runtime";
-
-// A pre-socket frame the handler produced (via conn.send/close) before the
-// physical WebSocket exists; buffered in the worker and replayed in the DO.
-type WsFrame =
-	| {type: "send"; data: string | ArrayBuffer}
-	| {type: "close"; code?: number; reason?: string};
-
-function bytesToBase64(bytes: Uint8Array): string {
-	let bin = "";
-	for (let i = 0; i < bytes.length; i += 0x8000) {
-		bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-	}
-	return btoa(bin);
-}
-
-/** JSON-safe encoding of buffered frames for the worker→DO establish handoff. */
-function encodeFrames(frames: WsFrame[]): unknown[] {
-	return frames.map((f) => {
-		if (f.type === "close") return {k: "c", code: f.code, reason: f.reason};
-		if (typeof f.data === "string") return {k: "s", s: f.data};
-		return {k: "b", b: bytesToBase64(new Uint8Array(f.data))};
-	});
-}
 
 // runLifecycle is used internally by createFetchHandler (not re-exported)
 import {CustomCacheStorage} from "@b9g/cache";
@@ -233,47 +210,33 @@ export function createFetchHandler(
 			});
 		}
 
-		// Arm a buffering relay so the handler can subscribe/send before any
-		// socket exists; capture the connection if it upgrades.
-		const pending: WsFrame[] = [];
-		let upgraded: ShovelWebSocketConnection | null = null;
+		// The connection the handler accepts is a description only: the socket
+		// lives in the Durable Object, which builds the real connection and
+		// dispatches websocketopen there
 		const event = new CloudflareFetchEvent(request, {
 			env: envRecord,
 			platformWaitUntil: (promise) => ctx.waitUntil(promise),
 			wsRelay: {
-				send(_id, data) {
-					pending.push({type: "send", data});
-				},
-				close(_id, code, reason) {
-					pending.push({type: "close", code, reason});
-				},
-			},
-			onUpgrade: (conn) => {
-				upgraded = conn;
+				send() {},
+				close() {},
 			},
 		});
 
 		return envStorage.run(envRecord, async () => {
-			let response: Response | null | undefined;
+			let response: Response | null;
 			try {
-				const result = await dispatchFetchEvent(registration, event);
-				response = result.response;
+				({response} = await dispatchFetchEvent(registration, event));
 			} catch (err) {
-				(upgraded as ShovelWebSocketConnection | null)?._releaseSubscriptions();
 				return errorToResponse(err);
 			}
 
 			// The handler did NOT upgrade: return its response, DO untouched.
-			if (!upgraded) {
+			const conn = event[kGetUpgradeResult]();
+			if (!conn) {
 				return response ?? new Response("Not Found", {status: 404});
 			}
 
-			// The handler upgraded. Hand the captured connection state to the
-			// DO to materialize the physical socket — it does NOT re-run the
-			// handler (no double side-effects).
-			const conn = upgraded as ShovelWebSocketConnection;
 			if (!envRecord.SHOVEL_WS) {
-				conn._releaseSubscriptions();
 				return new Response(
 					"WebSocket upgrade requires SHOVEL_WS Durable Object binding in wrangler.toml",
 					{status: 426},
@@ -283,16 +246,13 @@ export function createFetchHandler(
 			const setCookies = event.cookieStore.hasChanges()
 				? event.cookieStore.getSetCookieHeaders()
 				: [];
-			// The worker's connection is throwaway — release its worker-isolate
-			// subscriptions; the DO re-establishes them bound to the real socket.
-			conn._releaseSubscriptions();
 
 			const ns = envRecord.SHOVEL_WS as DurableObjectNamespace;
 			const stub = ns.get(ns.idFromName("shovel-ws"));
 
 			// Two steps, because the socket handshake and the arbitrary-size
 			// state can't ride the same request: a WS upgrade must be a bodyless
-			// GET, so (1) stage the captured state via RPC (binding-only, not
+			// GET, so (1) stage the connection state via RPC (binding-only, not
 			// externally reachable), then (2) forward the ORIGINAL upgrade
 			// request so workerd threads the real socket. The DO matches them by
 			// connection id.
@@ -301,16 +261,14 @@ export function createFetchHandler(
 					prepareUpgrade(state: {
 						id: string;
 						url: string;
-						subscribedChannels: string[];
-						frames: unknown[];
+						data: unknown;
 						setCookies: string[];
 					}): Promise<void>;
 				}
 			).prepareUpgrade({
 				id: state.id,
 				url: state.url,
-				subscribedChannels: state.subscribedChannels,
-				frames: encodeFrames(pending),
+				data: state.data,
 				setCookies,
 			});
 

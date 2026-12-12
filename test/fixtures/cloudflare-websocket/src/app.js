@@ -11,9 +11,14 @@ self.addEventListener("fetch", (event) => {
 		upgrade &&
 		upgrade.toLowerCase() === "websocket"
 	) {
-		const ws = event.upgradeWebSocket();
-		ws.subscribe("room:lobby");
-		ws.send(JSON.stringify({type: "welcome", id: ws.id}));
+		// Decided asynchronously, as authentication would be
+		event.upgradeWebSocket(
+			Promise.resolve().then(() =>
+				url.searchParams.get("token") === "bad"
+					? new Response("Unauthorized", {status: 401})
+					: {data: {name: "ada"}},
+			),
+		);
 		return;
 	}
 
@@ -24,8 +29,14 @@ self.addEventListener("fetch", (event) => {
 	);
 });
 
+self.addEventListener("websocketopen", (event) => {
+	const ws = event.source;
+	ws.subscribe("room:lobby");
+	ws.send(JSON.stringify({type: "welcome", id: ws.id, name: ws.data.name}));
+});
+
 self.addEventListener("websocketmessage", (event) => {
-	event.source.send(`echo: ${event.data}`);
+	event.source.send(`echo: ${event.data} from ${event.source.data.name}`);
 });
 
 self.addEventListener("websocketclose", (_event) => {

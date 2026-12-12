@@ -5,6 +5,7 @@ import {
 	ShovelWebSocketConnection,
 	ShovelBroadcastChannel,
 	dispatchFetchEvent,
+	dispatchWebSocketOpen,
 	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
 	kGetUpgradeResult,
@@ -39,7 +40,12 @@ function createMockRelay(): {
 // itself on globalThis and holds onto listeners across tests otherwise.
 beforeEach(() => {
 	// Remove any leftover fetch / websocket listeners
-	for (const type of ["fetch", "websocketmessage", "websocketclose"] as const) {
+	for (const type of [
+		"fetch",
+		"websocketopen",
+		"websocketmessage",
+		"websocketclose",
+	] as const) {
 		const handlers = (globalThis as any)[`__shovelTestHandlers_${type}`] as
 			| Array<EventListener>
 			| undefined;
@@ -52,7 +58,7 @@ beforeEach(() => {
 });
 
 function addShovelListener(
-	type: "fetch" | "websocketmessage" | "websocketclose",
+	type: "fetch" | "websocketopen" | "websocketmessage" | "websocketclose",
 	handler: EventListener,
 ): void {
 	(globalThis as any).addEventListener(type, handler);
@@ -90,27 +96,40 @@ async function setupScope(): Promise<ShovelServiceWorkerRegistration> {
 	return registration;
 }
 
-test("upgradeWebSocket returns a WebSocketConnection with a UUID id", async () => {
+const upgradeRequest = () =>
+	new Request("http://localhost/ws", {
+		headers: {Upgrade: "websocket", Connection: "Upgrade"},
+	});
+
+/** Dispatch an upgrade request and return the accepted connection. */
+async function accept(
+	registration: ShovelServiceWorkerRegistration,
+	relay: WebSocketRelay,
+): Promise<ShovelWebSocketConnection> {
+	const {event, response} = await dispatchFetchEvent(
+		registration,
+		upgradeRequest(),
+		{wsRelay: relay},
+	);
+	expect(response).toBeNull();
+	const conn = event[kGetUpgradeResult]();
+	expect(conn).not.toBeNull();
+	return conn!;
+}
+
+test("upgradeWebSocket accepts with a connection that has a UUID id", async () => {
 	const registration = await setupScope();
 	const {relay} = createMockRelay();
 
+	let returned: unknown = "unset";
 	addShovelListener("fetch", (event: any) => {
-		const ws = event.upgradeWebSocket();
-		expect(ws).toBeInstanceOf(ShovelWebSocketConnection);
-		expect(typeof ws.id).toBe("string");
-		expect(ws.id.length).toBeGreaterThan(0);
+		returned = event.upgradeWebSocket();
 	});
 
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket", Connection: "Upgrade"},
-	});
-	const {event, response} = await dispatchFetchEvent(registration, request, {
-		wsRelay: relay,
-	});
-	expect(response).toBeNull();
-	const upgrade = event[kGetUpgradeResult]();
-	expect(upgrade).not.toBeNull();
-	expect(upgrade!.id).toMatch(/[0-9a-f-]{36}/);
+	const conn = await accept(registration, relay);
+	expect(returned).toBeUndefined();
+	expect(conn.id).toMatch(/[0-9a-f-]{36}/);
+	expect(conn.data).toBeUndefined();
 });
 
 test("upgradeWebSocket throws without Upgrade header", async () => {
@@ -133,12 +152,114 @@ test("upgradeWebSocket throws without Upgrade header", async () => {
 	expect(caught!.message).toMatch(/Upgrade: websocket/);
 });
 
+test("upgradeWebSocket can't follow respondWith, or be called twice", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	const errors: string[] = [];
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket();
+		try {
+			event.upgradeWebSocket();
+		} catch (err) {
+			errors.push((err as Error).message);
+		}
+		try {
+			event.respondWith(new Response("too late"));
+		} catch (err) {
+			errors.push((err as Error).message);
+		}
+	});
+
+	await accept(registration, relay);
+	expect(errors).toHaveLength(2);
+});
+
+test("upgradeWebSocket stores a copy of data on the connection", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	const data = {userId: "alice", roles: ["admin"]};
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket({data});
+	});
+
+	const conn = await accept(registration, relay);
+	expect(conn.data).toEqual(data);
+	expect(conn.data).not.toBe(data);
+	expect(conn[kGetConnectionState]().data).toEqual(data);
+});
+
+test("upgradeWebSocket fails when data can't be cloned", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket({data: {send() {}}});
+	});
+
+	expect(
+		dispatchFetchEvent(registration, upgradeRequest(), {wsRelay: relay}),
+	).rejects.toThrow();
+});
+
+test("upgradeWebSocket accepts after async work", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket(
+			(async () => {
+				await new Promise((r) => setTimeout(r, 5));
+				return {data: {userId: "bob"}};
+			})(),
+		);
+	});
+
+	const conn = await accept(registration, relay);
+	expect(conn.data).toEqual({userId: "bob"});
+});
+
+test("upgradeWebSocket rejects with a Response", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket(
+			(async () => new Response("Unauthorized", {status: 401}))(),
+		);
+	});
+
+	let accepted = false;
+	const {event, response} = await dispatchFetchEvent(
+		registration,
+		upgradeRequest(),
+		{
+			wsRelay: relay,
+			onUpgrade() {
+				accepted = true;
+			},
+		},
+	);
+	expect(response!.status).toBe(401);
+	expect(event[kGetUpgradeResult]()).toBeNull();
+	expect(accepted).toBe(false);
+});
+
+test("a rejected upgradeWebSocket promise propagates its error", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket(Promise.reject(new Error("auth backend down")));
+	});
+
+	expect(
+		dispatchFetchEvent(registration, upgradeRequest(), {wsRelay: relay}),
+	).rejects.toThrow("auth backend down");
+});
+
 test("dispatchFetchEvent propagates errors from a rejected respondWith promise", async () => {
-	// Adapter contract: dispatchFetchEvent must NOT silently swallow errors
-	// that bubble out of the request handler. A previous version caught and
-	// dropped the error whenever an upgrade had been registered, which left
-	// platform adapters with no signal to run their phantom-cleanup paths.
-	// Verify the throw propagates so the adapter's own try/catch can react.
 	const registration = await setupScope();
 	const {relay} = createMockRelay();
 
@@ -158,11 +279,9 @@ test("dispatchFetchEvent propagates errors from a rejected respondWith promise",
 });
 
 test("event.cookieStore changes during upgrade are visible to adapters", async () => {
-	// Adapter contract: when a fetch handler calls cookieStore.set() during a
-	// WebSocket upgrade, the resulting Set-Cookie values are exposed via
-	// `event.cookieStore.getSetCookieHeaders()` so adapters can attach them
-	// to the 101 handshake. Without this, auth/login flows that mint a
-	// session cookie during the WS handshake would silently lose it.
+	// Adapter contract: Set-Cookie values from a fetch handler that upgrades
+	// are exposed via `event.cookieStore.getSetCookieHeaders()` so adapters
+	// can attach them to the 101 handshake.
 	const registration = await setupScope();
 	const {relay} = createMockRelay();
 
@@ -171,10 +290,7 @@ test("event.cookieStore changes during upgrade are visible to adapters", async (
 		event.upgradeWebSocket();
 	});
 
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket"},
-	});
-	const {event} = await dispatchFetchEvent(registration, request, {
+	const {event} = await dispatchFetchEvent(registration, upgradeRequest(), {
 		wsRelay: relay,
 	});
 	expect(event.cookieStore.hasChanges()).toBe(true);
@@ -182,34 +298,47 @@ test("event.cookieStore changes during upgrade are visible to adapters", async (
 	expect(headers.some((h) => h.startsWith("session=abc123"))).toBe(true);
 });
 
-test("onUpgrade fires synchronously during the fetch handler", async () => {
+test("onUpgrade fires once the upgrade is accepted", async () => {
 	const registration = await setupScope();
 	const {relay} = createMockRelay();
 
-	const seen: string[] = [];
 	addShovelListener("fetch", (event: any) => {
-		seen.push("before-upgrade");
-		const ws = event.upgradeWebSocket();
-		seen.push(`after-upgrade:${ws.id.slice(0, 4)}`);
+		event.upgradeWebSocket(Promise.resolve({}));
 	});
 
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket"},
-	});
-	let observedConnection: ShovelWebSocketConnection | null = null;
-	await dispatchFetchEvent(registration, request, {
+	let observed: ShovelWebSocketConnection | null = null;
+	const {event} = await dispatchFetchEvent(registration, upgradeRequest(), {
 		wsRelay: relay,
 		onUpgrade(conn) {
-			observedConnection = conn;
-			seen.push("onUpgrade");
+			observed = conn;
 		},
 	});
-	expect(seen).toEqual([
-		"before-upgrade",
-		"onUpgrade",
-		expect.stringMatching(/^after-upgrade:/),
+	expect(observed).not.toBeNull();
+	expect(observed!).toBe(event[kGetUpgradeResult]()!);
+});
+
+test("websocketopen fires with source, and can send and subscribe", async () => {
+	const registration = await setupScope();
+	const {relay, sends} = createMockRelay();
+
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket({data: {userId: "alice"}});
+	});
+	addShovelListener("websocketopen", (event: any) => {
+		event.source.subscribe(`user:${event.source.data.userId}`);
+		event.source.send("welcome");
+	});
+
+	const conn = await accept(registration, relay);
+	await dispatchWebSocketOpen(registration, conn);
+	new ShovelBroadcastChannel("user:alice").postMessage("hi alice");
+	await new Promise((r) => setTimeout(r, 0));
+
+	expect(sends).toEqual([
+		{id: conn.id, data: "welcome"},
+		{id: conn.id, data: "hi alice"},
 	]);
-	expect(observedConnection).not.toBeNull();
+	conn._releaseSubscriptions();
 });
 
 test("websocketmessage event fires with source and data", async () => {
@@ -223,103 +352,60 @@ test("websocketmessage event fires with source and data", async () => {
 		event.source.send(`echo: ${event.data}`);
 	});
 
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket"},
-	});
-	const {event} = await dispatchFetchEvent(registration, request, {
-		wsRelay: relay,
-	});
-	const conn = event[kGetUpgradeResult]()!;
-
+	const conn = await accept(registration, relay);
 	await dispatchWebSocketMessage(registration, conn, "hello");
 	expect(sends).toEqual([{id: conn.id, data: "echo: hello"}]);
 });
 
-test("websocketclose fires with id + close details and releases subscriptions", async () => {
+test("websocketclose fires with source + close details and releases subscriptions", async () => {
 	const registration = await setupScope();
 	const {relay} = createMockRelay();
 
 	addShovelListener("fetch", (event: any) => {
-		const ws = event.upgradeWebSocket();
-		ws.subscribe("room:lobby");
+		event.upgradeWebSocket({data: {userId: "alice"}});
+	});
+	addShovelListener("websocketopen", (event: any) => {
+		event.source.subscribe("room:lobby");
 	});
 
 	let closeSeen: {
-		id: string;
+		source: ShovelWebSocketConnection;
 		code: number;
 		reason: string;
 		wasClean: boolean;
 	} | null = null;
 	addShovelListener("websocketclose", (event: any) => {
 		closeSeen = {
-			id: event.id,
+			source: event.source,
 			code: event.code,
 			reason: event.reason,
 			wasClean: event.wasClean,
 		};
 	});
 
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket"},
-	});
-	const {event} = await dispatchFetchEvent(registration, request, {
-		wsRelay: relay,
-	});
-	const conn = event[kGetUpgradeResult]()!;
-
+	const conn = await accept(registration, relay);
+	await dispatchWebSocketOpen(registration, conn);
 	await dispatchWebSocketClose(registration, conn, 1000, "done", true);
 
 	expect(closeSeen).not.toBeNull();
-	expect(closeSeen!.id).toBe(conn.id);
+	expect(closeSeen!.source).toBe(conn);
+	expect(closeSeen!.source.data).toEqual({userId: "alice"});
 	expect(closeSeen!.code).toBe(1000);
 	expect(closeSeen!.wasClean).toBe(true);
 
 	// After release, state should show no subscribed channels
-	const state = conn[kGetConnectionState]();
-	expect(state.subscribedChannels).toEqual([]);
-});
-
-test("subscribe routes BroadcastChannel messages to the connection", async () => {
-	const registration = await setupScope();
-	const {relay, sends} = createMockRelay();
-
-	addShovelListener("fetch", (event: any) => {
-		const ws = event.upgradeWebSocket();
-		ws.subscribe("room:lobby");
-	});
-
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket"},
-	});
-	const {event} = await dispatchFetchEvent(registration, request, {
-		wsRelay: relay,
-	});
-	const conn = event[kGetUpgradeResult]()!;
-
-	// Publish from a different BC instance (simulates cross-handler fanout)
-	const publisher = new ShovelBroadcastChannel("room:lobby");
-	publisher.postMessage("hello room");
-
-	// BC delivery is queued via queueMicrotask; wait a tick
-	await new Promise((r) => setTimeout(r, 0));
-
-	expect(sends).toEqual([{id: conn.id, data: "hello room"}]);
+	expect(conn[kGetConnectionState]().subscribedChannels).toEqual([]);
 });
 
 test("unsubscribe stops BC forwarding", async () => {
-	const registration = await setupScope();
 	const {relay, sends} = createMockRelay();
-
-	addShovelListener("fetch", (event: any) => {
-		const ws = event.upgradeWebSocket();
-		ws.subscribe("room:lobby");
-		ws.unsubscribe("room:lobby");
+	const conn = new ShovelWebSocketConnection({
+		id: "cunsub",
+		url: "http://localhost/ws",
+		relay,
 	});
-
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket"},
-	});
-	await dispatchFetchEvent(registration, request, {wsRelay: relay});
+	conn.subscribe("room:lobby");
+	conn.unsubscribe("room:lobby");
 
 	const publisher = new ShovelBroadcastChannel("room:lobby");
 	publisher.postMessage("nobody should see this");
@@ -328,37 +414,35 @@ test("unsubscribe stops BC forwarding", async () => {
 	expect(sends).toEqual([]);
 });
 
-test("connection state round-trips subscribed channels for hibernation", async () => {
+test("connection state round-trips data and subscribed channels for hibernation", async () => {
 	const {relay} = createMockRelay();
 	const conn1 = new ShovelWebSocketConnection({
 		id: "conn-1",
 		url: "http://localhost/ws",
 		relay,
+		data: {userId: "alice"},
 	});
 	conn1.subscribe("room:lobby");
 	conn1.subscribe(`user:alice`);
 
 	const state = conn1[kGetConnectionState]();
 	expect(state.id).toBe("conn-1");
+	expect(state.data).toEqual({userId: "alice"});
 	expect(state.subscribedChannels.sort()).toEqual(["room:lobby", "user:alice"]);
+	conn1._releaseSubscriptions();
 
 	// Simulate rehydration: construct a fresh connection with the stored state
 	const {relay: relay2, sends} = createMockRelay();
 	const conn2 = new ShovelWebSocketConnection({
-		id: state.id,
-		url: state.url,
+		...state,
 		relay: relay2,
-		subscribedChannels: state.subscribedChannels,
 	});
+	expect(conn2.data).toEqual({userId: "alice"});
 
-	// Publishing on a rehydrated channel should reach conn2
 	const publisher = new ShovelBroadcastChannel("room:lobby");
 	publisher.postMessage("still listening");
 	await new Promise((r) => setTimeout(r, 0));
 	expect(sends).toEqual([{id: "conn-1", data: "still listening"}]);
-
-	// conn1 also still forwards (it was never torn down)
-	conn1._releaseSubscriptions();
 	conn2._releaseSubscriptions();
 });
 
@@ -377,30 +461,24 @@ test("send/close become no-ops after close", async () => {
 });
 
 test("retained connection is inert after dispatchWebSocketClose", async () => {
-	// Codex P2: dispatchWebSocketClose calls _releaseSubscriptions which
-	// must mark the connection closed too — otherwise a user-retained
-	// reference from upgradeWebSocket() can still send / subscribe and
-	// recreate phantom subscriptions on a dead connection.
+	// A reference kept from websocketopen must not send, or recreate
+	// subscriptions on a dead connection
 	const registration = await setupScope();
 	const {relay, sends} = createMockRelay();
 
 	let retained: ShovelWebSocketConnection | null =
 		null as unknown as ShovelWebSocketConnection | null;
 	addShovelListener("fetch", (event: any) => {
-		retained = event.upgradeWebSocket();
+		event.upgradeWebSocket();
+	});
+	addShovelListener("websocketopen", (event: any) => {
+		retained = event.source;
 	});
 
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket"},
-	});
-	const {event} = await dispatchFetchEvent(registration, request, {
-		wsRelay: relay,
-	});
-	const conn = event[kGetUpgradeResult]()!;
-
+	const conn = await accept(registration, relay);
+	await dispatchWebSocketOpen(registration, conn);
 	await dispatchWebSocketClose(registration, conn, 1000, "done", true);
 
-	// The retained reference is the same object; everything must be inert
 	expect(retained).toBe(conn);
 	retained!.send("phantom");
 	retained!.subscribe("phantom-channel");
@@ -492,7 +570,7 @@ test("unsubscribe stops delivery while other channels keep working", async () =>
 	conn._releaseSubscriptions();
 });
 
-test("non-string/ArrayBuffer BC messages are silently dropped (wire safety)", async () => {
+test("other BC messages are sent as JSON, typed arrays as binary", async () => {
 	const {relay, sends} = createMockRelay();
 	const conn = new ShovelWebSocketConnection({
 		id: "cwire",
@@ -501,15 +579,20 @@ test("non-string/ArrayBuffer BC messages are silently dropped (wire safety)", as
 	});
 	conn.subscribe("room:typed");
 	const pub = new ShovelBroadcastChannel("room:typed");
-	// Structured-cloneable but not wire-safe for WebSocket
 	pub.postMessage({type: "object", nested: {value: 42}});
 	pub.postMessage([1, 2, 3]);
 	pub.postMessage(null);
-	// A valid one should still arrive
+	pub.postMessage(new Uint8Array([1, 2]));
 	pub.postMessage("valid string");
 	await new Promise((r) => setTimeout(r, 0));
 
-	expect(sends).toEqual([{id: "cwire", data: "valid string"}]);
+	expect(sends.map((s) => s.data)).toEqual([
+		'{"type":"object","nested":{"value":42}}',
+		"[1,2,3]",
+		"null",
+		new Uint8Array([1, 2]).buffer,
+		"valid string",
+	]);
 	conn._releaseSubscriptions();
 });
 
@@ -634,37 +717,6 @@ test("concurrent connections each get independent subscription state", async () 
 
 	connA._releaseSubscriptions();
 	connB._releaseSubscriptions();
-});
-
-test("onUpgrade fires synchronously (adapter phantom-cleanup contract)", async () => {
-	// Contract: onUpgrade is invoked *during* upgradeWebSocket(), before the
-	// handler returns or throws. Platform adapters rely on this so they can
-	// clean up the connection from their registry even if the handler blows
-	// up later in dispatch. The actual cleanup lives in the adapter; this
-	// test just nails the contract for the runtime side.
-	const registration = await setupScope();
-	const {relay} = createMockRelay();
-
-	const seen: Array<"before" | "onUpgrade" | "after"> = [];
-	addShovelListener("fetch", (event: any) => {
-		seen.push("before");
-		event.upgradeWebSocket();
-		seen.push("after");
-	});
-
-	const request = new Request("http://localhost/ws", {
-		headers: {Upgrade: "websocket"},
-	});
-	await dispatchFetchEvent(registration, request, {
-		wsRelay: relay,
-		onUpgrade() {
-			seen.push("onUpgrade");
-		},
-	});
-
-	// onUpgrade fires between 'before' and 'after' — synchronously during
-	// the upgradeWebSocket() call, not after the handler completes.
-	expect(seen).toEqual(["before", "onUpgrade", "after"]);
 });
 
 test("subscribe/unsubscribe after close is ignored", async () => {

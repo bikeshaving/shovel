@@ -1,8 +1,7 @@
 /// <reference types="@b9g/platform" />
 self.addEventListener("fetch", (event) => {
 	if (event.request.headers.get("upgrade") === "websocket") {
-		const ws = event.upgradeWebSocket();
-		ws.send("dev welcome");
+		event.upgradeWebSocket();
 		return;
 	}
 	event.respondWith(
@@ -10,6 +9,11 @@ self.addEventListener("fetch", (event) => {
 			headers: {"content-type": "text/plain"},
 		}),
 	);
+});
+
+self.addEventListener("websocketopen", (event) => {
+	const ws = event.source;
+	ws.send("dev welcome");
 });
 
 self.addEventListener("websocketmessage", (event) => {

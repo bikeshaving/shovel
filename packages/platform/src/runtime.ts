@@ -682,9 +682,17 @@ const SERVICE_WORKER_EVENTS = [
 	"fetch",
 	"install",
 	"activate",
+	"websocketopen",
 	"websocketmessage",
 	"websocketclose",
 ] as const;
+
+/** Events whose async listeners are absorbed into the event's lifetime */
+const WEBSOCKET_EVENTS = new Set([
+	"websocketopen",
+	"websocketmessage",
+	"websocketclose",
+]);
 
 function isServiceWorkerEvent(type: string): boolean {
 	return (SERVICE_WORKER_EVENTS as readonly string[]).includes(type);
@@ -790,6 +798,8 @@ export const kBindRelay = Symbol("shovel.bindRelay");
 export interface WebSocketConnectionState {
 	id: string;
 	url: string;
+	/** The `data` passed to upgradeWebSocket(), already structured-cloned */
+	data?: unknown;
 	subscribedChannels: string[];
 }
 
@@ -876,10 +886,10 @@ export interface ShovelFetchEventInit extends EventInit {
 	 */
 	wsRelay?: WebSocketRelay;
 	/**
-	 * Synchronous hook invoked immediately after a successful
-	 * `upgradeWebSocket()` call. Platform adapters use this to register the
-	 * connection in their isolate-local table so that later handlers (and
-	 * cleanup on upgrade failure) can find it by id.
+	 * Called when the handler accepts an upgrade: after the value passed to
+	 * `upgradeWebSocket()` settles to something other than a Response.
+	 * Platform adapters use this to register the connection in their
+	 * isolate-local table.
 	 */
 	onUpgrade?: (connection: ShovelWebSocketConnection) => void;
 }
@@ -961,7 +971,9 @@ export class ShovelFetchEvent
 		return this.#responded;
 	}
 
-	upgradeWebSocket(): WebSocketConnection {
+	upgradeWebSocket(
+		init?: WebSocketUpgradeInit | Promise<WebSocketUpgradeInit | Response>,
+	): void {
 		if (this.#responded) {
 			throw new Error(
 				"Cannot upgradeWebSocket() after respondWith() or a previous upgradeWebSocket()",
@@ -972,9 +984,9 @@ export class ShovelFetchEvent
 				"Cannot upgradeWebSocket() on a request without Upgrade: websocket",
 			);
 		}
-		// Per spec, upgrade must be set up synchronously during dispatch —
-		// otherwise the platform has no chance to assemble the 101 response
-		// before the handler returns.
+		// Like respondWith(), the claim is synchronous and the decision can be
+		// async: the platform has to know before dispatch ends that no HTTP
+		// response is coming from respondWith().
 		if (!this[kCanExtend]()) {
 			throw new DOMException(
 				"upgradeWebSocket() must be called synchronously during event dispatch",
@@ -986,21 +998,27 @@ export class ShovelFetchEvent
 				"upgradeWebSocket() requires a platform wsRelay (configure the adapter)",
 			);
 		}
-		const connection = new ShovelWebSocketConnection({
-			id: crypto.randomUUID(),
-			url: this.request.url,
-			relay: this.#wsRelay,
-		});
-		this.#upgradeResult = connection;
-		// Mark as handled — there is no HTTP response for a WebSocket
-		// upgrade. Adapters read `event.cookieStore.getSetCookieHeaders()`
-		// directly to thread Set-Cookie values onto the 101 handshake.
 		this.#responded = true;
-		// Synchronous notify so the adapter can register the connection *before*
-		// the handler continues. This lets in-handler close()/send() find it,
-		// and lets the adapter clean it up if the handler throws later.
-		this.#onUpgrade?.(connection);
-		return connection;
+		const relay = this.#wsRelay;
+		// Resolves to the Response that rejects the upgrade, or null when the
+		// upgrade is accepted. kHandleRequest returns either to the adapter.
+		this.#responsePromise = Promise.resolve(init).then((value) => {
+			if (value instanceof Response) {
+				return value;
+			}
+			const connection = new ShovelWebSocketConnection({
+				id: crypto.randomUUID(),
+				url: this.request.url,
+				relay,
+				// A copy, and a check that it can be stored and moved: it has to
+				// survive hibernation on Cloudflare
+				data: structuredClone(value?.data),
+			});
+			this.#upgradeResult = connection;
+			this.#onUpgrade?.(connection);
+			return null;
+		}) as Promise<Response>;
+		this.waitUntil(this.#responsePromise);
 	}
 
 	/** @internal Platforms read this to complete the physical handshake. */
@@ -1166,14 +1184,15 @@ export class ExtendableMessageEvent extends ShovelExtendableEvent {
 // Functional events for server-side WebSocket handling in ServiceWorker.
 //
 // Design:
-// - FetchEvent.upgradeWebSocket() returns a WebSocketConnection (below)
-// - websocketmessage / websocketclose fire at ServiceWorkerGlobalScope
+// - FetchEvent.upgradeWebSocket(init | promise) accepts or rejects, like
+//   respondWith(); an accepted upgrade creates a WebSocketConnection (below)
+//   carrying a structured clone of init.data
+// - websocketopen / websocketmessage / websocketclose fire at
+//   ServiceWorkerGlobalScope, each with the connection as `source`. User code
+//   first gets the connection in websocketopen, once the socket is live.
 // - Connection.subscribe(channel) routes BC messages on that channel to send()
 //
-// Constraints applied from prior PR's Codex reviews:
-// - Connection registration happens synchronously during upgradeWebSocket();
-//   if the handler throws afterward, the adapter must clean up (phantom
-//   client cleanup).
+// Constraints:
 // - Per-connection dispatch is serialized (ordered queues) so handlers can
 //   never observe out-of-order messages.
 // - Removal from registries is deferred until AFTER websocketclose dispatches,
@@ -1183,7 +1202,7 @@ export class ExtendableMessageEvent extends ShovelExtendableEvent {
 
 /**
  * Runtime connection handle implementing the WebSocketConnection interface
- * from globals.d.ts. Instances are created by FetchEvent.upgradeWebSocket()
+ * from globals.d.ts. Instances are created when FetchEvent.upgradeWebSocket() accepts
  * or by platform adapters rehydrating from stored state after hibernation.
  *
  * Subscriptions are realized as BroadcastChannel listeners internal to the
@@ -1196,6 +1215,7 @@ export class ExtendableMessageEvent extends ShovelExtendableEvent {
 export class ShovelWebSocketConnection implements WebSocketConnection {
 	readonly id: string;
 	readonly url: string;
+	readonly data: unknown;
 	#relay: WebSocketRelay;
 	#subscribedChannels: Set<string>;
 	#subscriptions: Map<string, ShovelBroadcastChannel>;
@@ -1205,10 +1225,12 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 		id: string;
 		url: string;
 		relay: WebSocketRelay;
+		data?: unknown;
 		subscribedChannels?: Iterable<string>;
 	}) {
 		this.id = options.id;
 		this.url = options.url;
+		this.data = options.data;
 		this.#relay = options.relay;
 		this.#subscribedChannels = new Set(options.subscribedChannels ?? []);
 		this.#subscriptions = new Map();
@@ -1292,6 +1314,7 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 		return {
 			id: this.id,
 			url: this.url,
+			data: this.data,
 			subscribedChannels: [...this.#subscribedChannels],
 		};
 	}
@@ -1309,9 +1332,9 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 		// `onmessage?.call`, a property-style handler fires twice per publish.
 		bc.addEventListener("message", (event: Event) => {
 			if (this.#closed) return;
-			const data = (event as MessageEvent).data;
-			if (typeof data === "string" || data instanceof ArrayBuffer) {
-				this.send(data);
+			const frame = toFrame((event as MessageEvent).data);
+			if (frame !== undefined) {
+				this.send(frame);
 			}
 		});
 		this.#subscriptions.set(channel, bc);
@@ -1353,23 +1376,82 @@ export class ShovelWebSocketMessageEvent
 }
 
 /**
- * Dispatched when an accepted WebSocket connection closes.
+ * Dispatched once an accepted WebSocket connection is open, before any of
+ * its messages. `source` is the new connection.
+ */
+export class ShovelWebSocketOpenEvent
+	extends ShovelExtendableEvent
+	implements WebSocketOpenEvent
+{
+	readonly source: ShovelWebSocketConnection;
+	#platformWaitUntil?: (promise: Promise<unknown>) => void;
+
+	constructor(
+		source: ShovelWebSocketConnection,
+		platformWaitUntil?: (promise: Promise<unknown>) => void,
+	) {
+		super("websocketopen");
+		this.source = source;
+		this.#platformWaitUntil = platformWaitUntil;
+	}
+
+	override waitUntil(promise: Promise<any>): void {
+		if (this.#platformWaitUntil) {
+			this.#platformWaitUntil(promise);
+		}
+		super.waitUntil(promise);
+	}
+}
+
+/**
+ * Dispatched when an accepted WebSocket connection closes. `source` is the
+ * closed connection: sending on it does nothing.
  */
 export class ShovelWebSocketCloseEvent
 	extends ShovelExtendableEvent
 	implements WebSocketCloseEvent
 {
-	readonly id: string;
+	readonly source: ShovelWebSocketConnection;
 	readonly code: number;
 	readonly reason: string;
 	readonly wasClean: boolean;
 
-	constructor(id: string, code: number, reason: string, wasClean: boolean) {
+	constructor(
+		source: ShovelWebSocketConnection,
+		code: number,
+		reason: string,
+		wasClean: boolean,
+	) {
 		super("websocketclose");
-		this.id = id;
+		this.source = source;
 		this.code = code;
 		this.reason = reason;
 		this.wasClean = wasClean;
+	}
+}
+
+/**
+ * The frame a BroadcastChannel message becomes on a subscribed socket.
+ * Strings and binary data are sent as they are; anything else is sent as
+ * JSON text, since postMessage() callers normally pass objects.
+ */
+function toFrame(data: unknown): string | ArrayBuffer | undefined {
+	if (typeof data === "string" || data instanceof ArrayBuffer) {
+		return data;
+	}
+	if (ArrayBuffer.isView(data)) {
+		return toArrayBuffer(
+			new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+		);
+	}
+	try {
+		return JSON.stringify(data);
+	} catch (error) {
+		getLogger(["shovel", "platform"]).error(
+			"Could not send a BroadcastChannel message as JSON: {error}",
+			{error},
+		);
+		return undefined;
 	}
 }
 
@@ -1526,10 +1608,7 @@ export class ShovelServiceWorkerRegistration
 		callback: EventListenerOrEventListenerObject | null,
 		options?: AddEventListenerOptions | boolean,
 	): void {
-		if (
-			(type === "websocketmessage" || type === "websocketclose") &&
-			callback !== null
-		) {
+		if (WEBSOCKET_EVENTS.has(type) && callback !== null) {
 			let byType = this.#wrappedListeners.get(type);
 			if (!byType) {
 				byType = new WeakMap();
@@ -1571,10 +1650,7 @@ export class ShovelServiceWorkerRegistration
 		callback: EventListenerOrEventListenerObject | null,
 		options?: EventListenerOptions | boolean,
 	): void {
-		if (
-			(type === "websocketmessage" || type === "websocketclose") &&
-			callback !== null
-		) {
+		if (WEBSOCKET_EVENTS.has(type) && callback !== null) {
 			const wrapped = this.#wrappedListeners.get(type)?.get(callback);
 			if (wrapped) {
 				super.removeEventListener(type, wrapped, options);
@@ -1990,6 +2066,28 @@ export async function drainWebSocketMessageWork(): Promise<void> {
 	}
 }
 
+/**
+ * Dispatch `websocketopen` for a connection whose socket is now live.
+ * Adapters enqueue it on the connection's ordered dispatch before any frame,
+ * so handlers can send and subscribe before the first message arrives.
+ */
+export function dispatchWebSocketOpen(
+	registration: ShovelServiceWorkerRegistration,
+	connection: ShovelWebSocketConnection,
+	platformWaitUntil?: (promise: Promise<unknown>) => void,
+): Promise<void> {
+	const event = new ShovelWebSocketOpenEvent(connection, platformWaitUntil);
+	registration.dispatchEvent(event);
+	event[kEndDispatchPhase]();
+	for (const promise of event.getPromises()) {
+		const tracked = Promise.resolve(promise).finally(() => {
+			pendingMessageWork.delete(tracked);
+		});
+		pendingMessageWork.add(tracked);
+	}
+	return Promise.resolve();
+}
+
 export function dispatchWebSocketMessage(
 	registration: ShovelServiceWorkerRegistration,
 	connection: ShovelWebSocketConnection,
@@ -2030,7 +2128,7 @@ export async function dispatchWebSocketClose(
 	wasClean: boolean,
 ): Promise<void> {
 	const event = new ShovelWebSocketCloseEvent(
-		connection.id,
+		connection,
 		code,
 		reason,
 		wasClean,
@@ -3209,36 +3307,17 @@ export function startWorkerMessageLoop(
 				},
 			};
 
-			let upgradedConnection: ShovelWebSocketConnection | null = null;
-			let event: ShovelFetchEvent;
-			let response: Response | null;
-			try {
-				const result = await dispatchFetchEvent(registration, request, {
-					wsRelay,
-					onUpgrade(conn) {
-						upgradedConnection = conn;
-						wsConnections.set(conn.id, conn);
-					},
-				});
-				event = result.event;
-				response = result.response;
-			} catch (error) {
-				// Phantom-connection cleanup: if the handler called
-				// upgradeWebSocket() and then threw (or rejected), drop the
-				// connection AND release any BC subscriptions it attached
-				// before throwing. Without this, BroadcastChannel fan-out
-				// keeps targeting a socket whose handshake never completed.
-				if (upgradedConnection) {
-					const failedConn = upgradedConnection as ShovelWebSocketConnection;
-					wsConnections.delete(failedConn.id);
-					wsDispatchChains.delete(failedConn.id);
-					failedConn._releaseSubscriptions();
-				}
-				throw error;
-			}
+			// The connection exists only once the handler accepts the upgrade,
+			// and nothing can be sent or subscribed on it until websocketopen
+			const {event, response} = await dispatchFetchEvent(
+				registration,
+				request,
+				{wsRelay},
+			);
 
 			const upgradeConn = event[kGetUpgradeResult]();
 			if (upgradeConn) {
+				wsConnections.set(upgradeConn.id, upgradeConn);
 				// Tell the supervisor to accept the WebSocket handshake. The
 				// supervisor will keep the socket and deliver inbound frames
 				// via ws:message / ws:close messages (see handleMessage below).
@@ -3251,16 +3330,13 @@ export function startWorkerMessageLoop(
 					connectionID: upgradeConn.id,
 					setCookieHeaders,
 				});
+				// Frames sent from websocketopen follow ws:upgrade on the same
+				// port, and the supervisor holds them until the socket is live.
+				// If the handshake fails, its ws:close dispatches websocketclose.
+				enqueueWsDispatch(upgradeConn.id, () =>
+					dispatchWebSocketOpen(registration, upgradeConn),
+				);
 				return;
-			}
-
-			// If upgradedConnection was set in onUpgrade but upgradeConn is
-			// null, the handler raced (shouldn't happen). Clean up defensively.
-			if (upgradedConnection && !upgradeConn) {
-				const failedConn = upgradedConnection as ShovelWebSocketConnection;
-				wsConnections.delete(failedConn.id);
-				wsDispatchChains.delete(failedConn.id);
-				failedConn._releaseSubscriptions();
 			}
 
 			// Use arrayBuffer for zero-copy transfer

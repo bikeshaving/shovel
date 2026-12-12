@@ -14,7 +14,7 @@
  * Hibernation model:
  * - `ctx.acceptWebSocket(ws)` registers the socket for hibernation-capable
  *   dispatch. The runtime can evict the DO between messages.
- * - `ws.serializeAttachment({id, url, subscribedChannels})` stashes enough
+ * - `ws.serializeAttachment({id, url, data, subscribedChannels})` stashes enough
  *   state to reconstruct a `ShovelWebSocketConnection` after wake.
  * - On wake, module re-evaluation runs user code (so event handlers are
  *   re-registered) and then `#ensureRuntime()` rebuilds one connection
@@ -34,6 +34,7 @@ import {
 	ShovelServiceWorkerRegistration,
 	ShovelWebSocketConnection,
 	WebSocketConnectionState,
+	dispatchWebSocketOpen,
 	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
 	kGetConnectionState,
@@ -49,26 +50,11 @@ const logger = getLogger(["shovel", "platform", "cloudflare", "ws"]);
 /** How long a staged upgrade waits for its forwarded fetch before it's swept. */
 const ESTABLISH_TTL = 30_000;
 
-/** Decode a base64 frame payload (binary sends buffered before the socket). */
-function base64ToBytes(b64: string): Uint8Array {
-	const bin = atob(b64);
-	const out = new Uint8Array(bin.length);
-	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-	return out;
-}
-
-/** Connection state the worker captures on upgradeWebSocket() and hands off. */
+/** The connection the worker's fetch handler accepted, handed to the DO. */
 interface EstablishState {
 	id: string;
 	url: string;
-	subscribedChannels?: string[];
-	frames?: Array<{
-		k: string;
-		s?: string;
-		b?: string;
-		code?: number;
-		reason?: string;
-	}>;
+	data?: unknown;
 	setCookies?: string[];
 }
 
@@ -204,7 +190,9 @@ export class ShovelWebSocketDO extends DurableObject {
 				ws as any
 			).deserializeAttachment() as WebSocketConnectionState;
 		} catch (err) {
-			logger.warn("Failed to deserialize WS attachment: {error}", {error: err});
+			logger.warn("Failed to deserialize WS attachment: {error}", {
+				error: err,
+			});
 		}
 		if (!attachment) return null;
 		const relay = this.#relayFor(ws);
@@ -212,6 +200,7 @@ export class ShovelWebSocketDO extends DurableObject {
 			id: attachment.id,
 			url: attachment.url,
 			relay,
+			data: attachment.data,
 			subscribedChannels: attachment.subscribedChannels ?? [],
 		});
 	}
@@ -227,41 +216,25 @@ export class ShovelWebSocketDO extends DurableObject {
 		};
 	}
 
-	#persistAttachment(ws: WebSocket, conn: ShovelWebSocketConnection): void {
+	/**
+	 * Save the connection's state in the socket's hibernation attachment.
+	 * Returns false when it can't be saved, which in practice means `data`
+	 * is over the attachment size limit.
+	 */
+	#persistAttachment(ws: WebSocket, conn: ShovelWebSocketConnection): boolean {
 		const state = conn[kGetConnectionState]();
-		// id and url are immutable for a connection; subscribedChannels is the
-		// only field that changes, so skip re-serializing when it's unchanged
+		// id, url and data never change for a connection; subscribedChannels is
+		// the only field that does, so skip re-serializing when it's unchanged
 		// (the common case — every data frame would otherwise re-persist).
 		const signature = state.subscribedChannels.join("\n");
-		if (this.#persistedChannels.get(state.id) === signature) return;
+		if (this.#persistedChannels.get(state.id) === signature) return true;
 		try {
-			(ws as any).serializeAttachment({
-				id: state.id,
-				url: state.url,
-				subscribedChannels: state.subscribedChannels,
-			} satisfies WebSocketConnectionState);
+			(ws as any).serializeAttachment(state satisfies WebSocketConnectionState);
 			this.#persistedChannels.set(state.id, signature);
+			return true;
 		} catch (err) {
-			// subscribedChannels is always string[], so serialization should
-			// never actually fail. Log and clear if it does.
-			logger.error(
-				"Failed to persist WS attachment (clearing to avoid stale state): {error}",
-				{error: err},
-			);
-			try {
-				(ws as any).serializeAttachment({
-					id: state.id,
-					url: state.url,
-					subscribedChannels: [],
-				} satisfies WebSocketConnectionState);
-			} catch (fallbackErr) {
-				// The API that just threw may throw again; never let it escape
-				// into the upgrade response or the dispatch chain.
-				logger.debug("attachment fallback failed: {error}", {
-					error: fallbackErr,
-				});
-			}
-			this.#persistedChannels.set(state.id, "");
+			logger.error("Failed to persist WS attachment: {error}", {error: err});
+			return false;
 		}
 	}
 
@@ -289,8 +262,8 @@ export class ShovelWebSocketDO extends DurableObject {
 		// subscriber reports length > 0 and is never pruned.
 		// stale means "prune my registry entry" — report it only when this
 		// isolate truly has no interest in the channel: no live sockets, no
-		// upgrade mid-flight (a handler may subscribe before acceptWebSocket
-		// runs), and no local BroadcastChannel subscriber (a module-scope
+		// upgrade mid-flight (websocketopen may subscribe as soon as
+		// acceptWebSocket runs), and no local BroadcastChannel subscriber (a module-scope
 		// channel keeps localCallbacks populated with zero sockets, and a
 		// wrongly-pruned entry is never re-asserted because later subscribes
 		// see isFirstForChannel === false).
@@ -304,8 +277,8 @@ export class ShovelWebSocketDO extends DurableObject {
 	}
 
 	/**
-	 * Stage the connection state the WORKER captured when the fetch handler
-	 * called upgradeWebSocket(). An RPC method (binding-only, not externally
+	 * Stage the connection the WORKER's fetch handler accepted with
+	 * upgradeWebSocket(). An RPC method (binding-only, not externally
 	 * reachable), so an attacker can't inject an establish. The worker then
 	 * forwards the real upgrade request (see fetch) which materializes the
 	 * socket and consumes this entry, matched by connection id.
@@ -348,7 +321,7 @@ export class ShovelWebSocketDO extends DurableObject {
 		this.#pendingUpgrades++;
 		try {
 			const payload = staged;
-			await this.#ensureRuntime();
+			const registration = await this.#ensureRuntime();
 			const env = (this.env ?? {}) as Record<string, unknown>;
 			return envStorage.run(env, () => {
 				const pair = new WebSocketPair();
@@ -360,27 +333,22 @@ export class ShovelWebSocketDO extends DurableObject {
 				this.ctx.acceptWebSocket(server);
 				this.#socketIds.set(server, payload.id);
 
-				// Build the connection from the worker's captured state, bound
-				// to the real socket. The constructor re-opens the handler's
-				// subscriptions in THIS isolate (registering with the pubsub DO).
 				const conn = new ShovelWebSocketConnection({
 					id: payload.id,
 					url: payload.url,
 					relay: this.#relayFor(server),
-					subscribedChannels: payload.subscribedChannels ?? [],
+					data: payload.data,
 				});
-				this.#connections.set(conn.id, conn);
-				this.#persistAttachment(server, conn);
-
-				// Replay frames the handler produced before the socket existed.
-				for (const frame of payload.frames ?? []) {
-					if (frame.k === "c") {
-						server.close(frame.code ?? 1000, frame.reason ?? "");
-					} else if (frame.k === "s" && typeof frame.s === "string") {
-						server.send(frame.s);
-					} else if (frame.k === "b" && typeof frame.b === "string") {
-						server.send(base64ToBytes(frame.b).buffer);
-					}
+				if (this.#persistAttachment(server, conn)) {
+					this.#connections.set(conn.id, conn);
+					this.#dispatch(server, conn, (waitUntil) =>
+						dispatchWebSocketOpen(registration, conn, waitUntil),
+					);
+				} else {
+					// Without its attachment the connection would lose its data
+					// when the DO hibernates, so refuse it rather than lose it later
+					this.#socketIds.delete(server);
+					server.close(1011, "Connection data too large");
 				}
 
 				// Carry Set-Cookie values the handler set during the upgrade
@@ -409,7 +377,6 @@ export class ShovelWebSocketDO extends DurableObject {
 		message: string | ArrayBuffer,
 	): Promise<void> {
 		const registration = await this.#ensureRuntime();
-		const env = (this.env ?? {}) as Record<string, unknown>;
 
 		// Resolve the connection id through the WeakMap-first helper (the
 		// attachment is the fallback): an unreadable/cleared attachment must
@@ -427,29 +394,38 @@ export class ShovelWebSocketDO extends DurableObject {
 		}
 		if (!conn) return;
 
-		const prev = this.#dispatchQueues.get(id) ?? Promise.resolve();
+		return this.#dispatch(ws, conn, (waitUntil) =>
+			dispatchWebSocketMessage(registration, conn!, message, waitUntil),
+		);
+	}
+
+	/**
+	 * Run an open or message dispatch on the connection's ordered queue, then
+	 * persist any subscription changes, including ones made after an `await`
+	 * in the handler, before the DO can hibernate.
+	 */
+	#dispatch(
+		ws: WebSocket,
+		conn: ShovelWebSocketConnection,
+		run: (waitUntil: (promise: Promise<unknown>) => void) => Promise<void>,
+	): Promise<void> {
+		const env = (this.env ?? {}) as Record<string, unknown>;
+		const prev = this.#dispatchQueues.get(conn.id) ?? Promise.resolve();
 		const next = prev
 			.then(() =>
 				envStorage.run(env, () => {
 					// Collect extension promises (waitUntil + auto-extended async
-					// listener returns) so subscription changes made after an
-					// `await` in the handler are persisted before hibernation —
-					// while still forwarding them to ctx.waitUntil so the DO
-					// isn't torn down under them.
+					// listener returns), still forwarding them to ctx.waitUntil so
+					// the DO isn't torn down under them.
 					const extensions: Promise<unknown>[] = [];
-					const dispatched = dispatchWebSocketMessage(
-						registration,
-						conn!,
-						message,
-						(p) => {
-							extensions.push(p);
-							this.ctx.waitUntil(p);
-						},
-					);
+					const dispatched = run((p) => {
+						extensions.push(p);
+						this.ctx.waitUntil(p);
+					});
 					if (extensions.length > 0) {
 						this.ctx.waitUntil(
 							Promise.allSettled(extensions).then(() => {
-								this.#persistAttachment(ws, conn!);
+								this.#persistAttachment(ws, conn);
 							}),
 						);
 					}
@@ -457,16 +433,12 @@ export class ShovelWebSocketDO extends DurableObject {
 				}),
 			)
 			.then(() => {
-				// Persist updated subscription state (if the handler called
-				// subscribe/unsubscribe synchronously).
-				this.#persistAttachment(ws, conn!);
+				this.#persistAttachment(ws, conn);
 			})
 			.catch((err) =>
-				logger.error("webSocketMessage dispatch failed: {error}", {
-					error: err,
-				}),
+				logger.error("WebSocket dispatch failed: {error}", {error: err}),
 			);
-		this.#dispatchQueues.set(id, next);
+		this.#dispatchQueues.set(conn.id, next);
 		return next;
 	}
 

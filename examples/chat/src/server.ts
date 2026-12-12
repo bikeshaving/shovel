@@ -3,11 +3,11 @@
  * Shovel WebSocket chat — single-room demo of the functional events API.
  *
  * Exercised concepts:
- *  - FetchEvent.upgradeWebSocket() returns a WebSocketConnection
+ *  - FetchEvent.upgradeWebSocket({data}) accepts the connection
+ *  - websocketopen, websocketmessage and websocketclose, each with
+ *    event.source: the connection, carrying its data
  *  - WebSocketConnection.subscribe(channel) — runtime-mediated, hibernation-safe
- *  - websocketmessage event with event.source.{send, subscribe, ...}
  *  - BroadcastChannel as the cross-isolate fanout primitive
- *  - websocketclose event for cleanup hooks
  *
  * Runs on Node, Bun, and Cloudflare without changes.
  */
@@ -21,22 +21,11 @@ const roomChannel = new BroadcastChannel(ROOM);
 self.addEventListener("fetch", (event) => {
 	const url = new URL(event.request.url);
 
-	// WebSocket upgrade — accept and join the lobby
+	// WebSocket upgrade — accept, naming the user by a short id. A real app
+	// would authenticate here: upgradeWebSocket() also takes a promise, and a
+	// Response from it rejects the upgrade.
 	if (event.request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-		const ws = event.upgradeWebSocket();
-		ws.subscribe(ROOM);
-		ws.send(
-			JSON.stringify({
-				type: "system",
-				text: `Welcome — you are ${ws.id.slice(0, 8)}`,
-			}),
-		);
-		roomChannel.postMessage(
-			JSON.stringify({
-				type: "system",
-				text: `${ws.id.slice(0, 8)} joined`,
-			}),
-		);
+		event.upgradeWebSocket({data: {name: crypto.randomUUID().slice(0, 8)}});
 		return;
 	}
 
@@ -53,6 +42,18 @@ self.addEventListener("fetch", (event) => {
 	event.respondWith(new Response("not found", {status: 404}));
 });
 
+type User = {name: string};
+
+// Join the lobby. Objects posted on a channel reach sockets as JSON.
+self.addEventListener("websocketopen", (event) => {
+	const {name} = event.source.data as User;
+	event.source.subscribe(ROOM);
+	event.source.send(
+		JSON.stringify({type: "system", text: `Welcome — you are ${name}`}),
+	);
+	roomChannel.postMessage({type: "system", text: `${name} joined`});
+});
+
 self.addEventListener("websocketmessage", (event) => {
 	// Parse the inbound text. If it's a chat message, fan it out to the room.
 	let payload: {text?: string} = {};
@@ -64,22 +65,13 @@ self.addEventListener("websocketmessage", (event) => {
 	const text = String(payload.text ?? "").slice(0, 500);
 	if (!text) return;
 
-	roomChannel.postMessage(
-		JSON.stringify({
-			type: "message",
-			from: event.source.id.slice(0, 8),
-			text,
-		}),
-	);
+	const {name} = event.source.data as User;
+	roomChannel.postMessage({type: "message", from: name, text});
 });
 
 self.addEventListener("websocketclose", (event) => {
-	roomChannel.postMessage(
-		JSON.stringify({
-			type: "system",
-			text: `${event.id.slice(0, 8)} left`,
-		}),
-	);
+	const {name} = event.source.data as User;
+	roomChannel.postMessage({type: "system", text: `${name} left`});
 });
 
 const PAGE = `<!doctype html>

@@ -9,11 +9,8 @@
  * Direct-mode only. Pool-mode forwarding lives in a separate module.
  *
  * Lessons baked in from prior PR:
- * - Connection registered synchronously via onUpgrade; phantom cleanup in
- *   the dispatch catch path drops state if the handler throws.
- * - Buffering relay collects conn.send()/conn.close() calls made during
- *   the fetch handler; flushed only inside `websocket.open` after the
- *   socket is live.
+ * - `websocketopen` is dispatched from `websocket.open`, first on the
+ *   connection's ordered queue, once the socket is live.
  * - Per-connection dispatch chain serializes messages in arrival order.
  * - Connection removal deferred until AFTER websocketclose handlers run.
  * - Binary frames preserve byteOffset/byteLength via buffer slicing.
@@ -26,6 +23,7 @@ import {
 	ShovelWebSocketConnection,
 	dispatchFetchEvent,
 	dispatchRequest,
+	dispatchWebSocketOpen,
 	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
 	kBindRelay,
@@ -322,36 +320,20 @@ export function createBunWebSocketServer(
 			},
 		};
 
-		let event: ShovelFetchEvent | undefined;
-		let response: Response | null | undefined;
-		let upgradedId: string | null = null;
-
+		let event: ShovelFetchEvent;
+		let response: Response | null;
 		try {
-			const result = await dispatchFetchEvent(registration, request, {
+			({event, response} = await dispatchFetchEvent(registration, request, {
 				wsRelay: relay,
-				onUpgrade(conn) {
-					upgradedId = conn.id;
-					entry.conn = conn;
-				},
-			});
-			event = result.event;
-			response = result.response;
+			}));
 		} catch (err) {
-			// Phantom-client cleanup. If the handler called upgradeWebSocket()
-			// before throwing, the connection object holds live BC
-			// subscriptions — release them so we don't leak channel listeners
-			// pointing at a socket that will never exist.
-			if (upgradedId) {
-				connections.delete(upgradedId);
-				entry.conn?._releaseSubscriptions();
-			}
-			// If the handler rejected the upgrade by throwing HTTPError
-			// (e.g. UnauthorizedError) before calling upgradeWebSocket(),
-			// translate the same way ordinary HTTP traffic does.
+			// A handler that throws, or rejects the promise it passed to
+			// upgradeWebSocket(), gets the same HTTPError translation as
+			// ordinary HTTP traffic.
 			return errorToResponse(err);
 		}
 
-		const conn = event![kGetUpgradeResult]();
+		const conn = event[kGetUpgradeResult]();
 		if (!conn) {
 			return response ?? new Response("Upgrade Required", {status: 426});
 		}
@@ -369,8 +351,8 @@ export function createBunWebSocketServer(
 		// the 101 handshake. Bun's `server.upgrade` accepts a `headers` option
 		// whose values are attached to the upgrade response.
 		const upgradeHeaders = new Headers();
-		if (event!.cookieStore.hasChanges()) {
-			for (const sc of event!.cookieStore.getSetCookieHeaders()) {
+		if (event.cookieStore.hasChanges()) {
+			for (const sc of event.cookieStore.getSetCookieHeaders()) {
 				try {
 					upgradeHeaders.append("Set-Cookie", sc);
 				} catch (_err) {
@@ -392,8 +374,6 @@ export function createBunWebSocketServer(
 			// Bun rejected the handshake (e.g., client disconnected). Clear
 			// runtime state including BC subscriptions to avoid a phantom.
 			connections.delete(conn.id);
-			releaseDispatch(conn.id);
-			conn._releaseSubscriptions();
 			return new Response("WebSocket upgrade failed", {status: 500});
 		}
 		// Returning undefined tells Bun the request has been handed off.
@@ -429,6 +409,9 @@ export function createBunWebSocketServer(
 				else ws.close(frame.code ?? 1000, frame.reason ?? "");
 			}
 			entry.pending.length = 0;
+			enqueueDispatch(entry.conn.id, () =>
+				dispatchWebSocketOpen(registration, entry.conn),
+			);
 		},
 		message(ws: any, message: string | Buffer) {
 			const data = ws.data as BunWebSocketData;

@@ -74,6 +74,8 @@ test("cloudflare websocket - upgrade, subscribe, echo, and close", async () => {
 			setTimeout(() => reject(new Error("greeting timeout")), 5000);
 		});
 		expect(greeting).toContain('"type":"welcome"');
+		// The Worker accepted with data; the Durable Object holds the socket
+		expect(greeting).toContain('"name":"ada"');
 
 		// Echo round-trip
 		const echoed = new Promise((resolve, reject) => {
@@ -81,7 +83,7 @@ test("cloudflare websocket - upgrade, subscribe, echo, and close", async () => {
 			setTimeout(() => reject(new Error("echo timeout")), 5000);
 		});
 		ws.send("hi");
-		expect(await echoed).toBe("echo: hi");
+		expect(await echoed).toBe("echo: hi from ada");
 
 		// Client-initiated close
 		const closed = new Promise((resolve) => {
@@ -109,6 +111,14 @@ test("cloudflare websocket - upgrade, subscribe, echo, and close", async () => {
 		} catch (_err) {
 			/* already failed — nothing to close */
 		}
+
+		// A Response passed to upgradeWebSocket() rejects the upgrade
+		const unauthorized = await mf.dispatchFetch(
+			new URL("/ws?token=bad", baseURL),
+			{headers: {Upgrade: "websocket"}},
+		);
+		expect(unauthorized.status).toBe(401);
+		await unauthorized.text();
 
 		// And the same path over plain HTTP returns the handler's response.
 		const fallback = await fetch(new URL("/no-upgrade", baseURL));

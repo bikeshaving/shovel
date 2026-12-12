@@ -11,8 +11,8 @@
  * module (worker→supervisor IPC).
  *
  * Lessons carried over from prior PR (#82 review cycles):
- * - Register connection synchronously on `onUpgrade` so in-handler close
- *   has something to target. Clean up if the handler throws afterward.
+ * - Dispatch `websocketopen` first on the connection's ordered queue, once
+ *   the socket is live, so it runs before any message.
  * - Flush buffered frames AFTER `ws.on("message")` / `ws.on("close")` are
  *   attached — otherwise an immediate close frame gets dropped.
  * - Serialize per-connection dispatch so handlers observe messages in
@@ -29,6 +29,7 @@ import {
 	ShovelServiceWorkerRegistration,
 	ShovelWebSocketConnection,
 	dispatchFetchEvent,
+	dispatchWebSocketOpen,
 	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
 	kBindRelay,
@@ -112,11 +113,10 @@ export function attachNodeWebSocketHandler(
 			return;
 		}
 
-		// Frames the user's fetch handler emits BEFORE the real ws exists
-		// (e.g. conn.send("welcome") inside upgradeWebSocket handler).
+		// User code first gets the connection in websocketopen, after the
+		// relay is rebound to the live socket, so this buffer is a safeguard
 		const pending: PendingFrame[] = [];
 		let realWs: any = null;
-		let upgradedConnectionId: string | null = null;
 		// Track socket death from listener entry: a client that aborts during
 		// a slow handler (before our later once("close") guard exists) must
 		// not leave the accepted connection's subscriptions leaking with an
@@ -149,35 +149,13 @@ export function attachNodeWebSocketHandler(
 			},
 		};
 
-		let event: ShovelFetchEvent | undefined;
-		let response: Response | null | undefined;
-		// Tracked separately from `connections` so we can call
-		// `_releaseSubscriptions()` on a phantom upgrade. Typed as
-		// `unknown` so TypeScript doesn't narrow it to `never` after the
-		// always-null initializer.
-		let upgradedConn: ShovelWebSocketConnection | null =
-			null as unknown as ShovelWebSocketConnection | null;
-
+		let event: ShovelFetchEvent;
+		let response: Response | null;
 		try {
-			const result = await dispatchFetchEvent(registration, request, {
+			({event, response} = await dispatchFetchEvent(registration, request, {
 				wsRelay: relay,
-				onUpgrade(conn) {
-					upgradedConnectionId = conn.id;
-					upgradedConn = conn;
-				},
-			});
-			event = result.event;
-			response = result.response;
+			}));
 		} catch (err) {
-			// Phantom-client cleanup: if the handler called upgradeWebSocket()
-			// and then threw, drop the connection AND release its BC
-			// subscriptions so we don't leak channel listeners attached to a
-			// socket that will never exist.
-			if (upgradedConnectionId) {
-				connections.delete(upgradedConnectionId);
-				releaseDispatch(upgradedConnectionId);
-				upgradedConn?._releaseSubscriptions();
-			}
 			// Preserve HTTPError statuses from auth/validation rejections —
 			// matches the regular HTTP path. A bare 500 here would mask
 			// 401/403/etc that the user code intentionally threw.
@@ -185,7 +163,7 @@ export function attachNodeWebSocketHandler(
 			return;
 		}
 
-		const conn = event![kGetUpgradeResult]();
+		const conn = event[kGetUpgradeResult]();
 		if (!conn) {
 			// Handler did not upgrade — write whatever response was produced
 			// (typically a 4xx from the handler) and close the socket.
@@ -207,9 +185,6 @@ export function attachNodeWebSocketHandler(
 				{error: err},
 			);
 			writeErrorAndDestroy(socket, 500, "WebSocket support unavailable");
-			connections.delete(conn.id);
-			releaseDispatch(conn.id);
-			conn._releaseSubscriptions();
 			return;
 		}
 
@@ -217,8 +192,8 @@ export function attachNodeWebSocketHandler(
 		// Carry any Set-Cookie values the handler added via cookieStore onto
 		// the 101 handshake. `ws` exposes a "headers" event for adding raw
 		// HTTP header lines before it writes the response.
-		if (event!.cookieStore.hasChanges()) {
-			const setCookies = event!.cookieStore.getSetCookieHeaders();
+		if (event.cookieStore.hasChanges()) {
+			const setCookies = event.cookieStore.getSetCookieHeaders();
 			wss.on("headers", (headers: string[]) => {
 				for (const sc of setCookies) {
 					if (!isHeaderSafe(sc)) {
@@ -263,6 +238,9 @@ export function attachNodeWebSocketHandler(
 					ws.close(code ?? 1000, reason ?? "");
 				},
 			});
+
+			// First on the connection's queue, so it runs before any message
+			enqueue(conn.id, () => dispatchWebSocketOpen(registration, conn));
 
 			// IMPORTANT: attach listeners BEFORE flushing buffered frames.
 			// If the handler called conn.close() during upgrade, the buffered
