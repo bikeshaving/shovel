@@ -23,9 +23,10 @@ self.addEventListener("fetch", (event) => {
 
 	// WebSocket upgrade — accept, naming the user by a short id. A real app
 	// would authenticate here: upgradeWebSocket() also takes a promise, and a
-	// Response from it rejects the upgrade.
-	if (event.request.headers.get("upgrade")?.toLowerCase() === "websocket") {
-		event.upgradeWebSocket({data: {name: crypto.randomUUID().slice(0, 8)}});
+	// Response from it rejects the upgrade. A plain GET gets a 426.
+	if (url.pathname === "/ws") {
+		const user: User = {name: crypto.randomUUID().slice(0, 8)};
+		event.upgradeWebSocket({data: user});
 		return;
 	}
 
@@ -45,8 +46,8 @@ self.addEventListener("fetch", (event) => {
 type User = {name: string};
 
 // Join the lobby. Objects posted on a channel reach sockets as JSON.
-self.addEventListener("websocketopen", (event) => {
-	const {name} = event.source.data as User;
+self.addEventListener("websocketopen", (event: WebSocketOpenEvent<User>) => {
+	const {name} = event.source.data;
 	event.source.subscribe(ROOM);
 	event.source.send(
 		JSON.stringify({type: "system", text: `Welcome — you are ${name}`}),
@@ -54,23 +55,26 @@ self.addEventListener("websocketopen", (event) => {
 	roomChannel.postMessage({type: "system", text: `${name} joined`});
 });
 
-self.addEventListener("websocketmessage", (event) => {
-	// Parse the inbound text. If it's a chat message, fan it out to the room.
-	let payload: {text?: string} = {};
-	try {
-		payload = typeof event.data === "string" ? JSON.parse(event.data) : {};
-	} catch (_err) {
-		return;
-	}
-	const text = String(payload.text ?? "").slice(0, 500);
-	if (!text) return;
+self.addEventListener(
+	"websocketmessage",
+	(event: WebSocketMessageEvent<User>) => {
+		// Parse the inbound text. If it's a chat message, fan it out to the room.
+		let payload: {text?: string} = {};
+		try {
+			payload = typeof event.data === "string" ? JSON.parse(event.data) : {};
+		} catch (_err) {
+			return;
+		}
+		const text = String(payload.text ?? "").slice(0, 500);
+		if (!text) return;
 
-	const {name} = event.source.data as User;
-	roomChannel.postMessage({type: "message", from: name, text});
-});
+		const {name} = event.source.data;
+		roomChannel.postMessage({type: "message", from: name, text});
+	},
+);
 
-self.addEventListener("websocketclose", (event) => {
-	const {name} = event.source.data as User;
+self.addEventListener("websocketclose", (event: WebSocketCloseEvent<User>) => {
+	const {name} = event.source.data;
 	roomChannel.postMessage({type: "system", text: `${name} left`});
 });
 

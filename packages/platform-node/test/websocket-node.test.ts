@@ -8,6 +8,7 @@ import {
 	ShovelBroadcastChannel,
 	runLifecycle,
 } from "@b9g/platform/runtime";
+import {Unauthorized} from "@b9g/http-errors";
 
 /**
  * End-to-end Node.js WebSocket tests. Spins up a real http.Server, installs
@@ -301,4 +302,114 @@ test("binary frame: ArrayBuffer round-trips", async () => {
 	expect(new Uint8Array(got)).toEqual(new Uint8Array([1, 2, 3, 4, 5]));
 	ws.close();
 	await waitForClose(ws);
+}, 5000);
+
+// ─── Upgrade decisions, open ordering, close validation ────────────────────
+
+/** Send a handshake that the server rejects; returns the HTTP response. */
+async function rejectedHandshake(
+	url: string,
+): Promise<{status: number; body: string}> {
+	const response = await fetch(url.replace("ws://", "http://"), {
+		headers: {
+			Upgrade: "websocket",
+			Connection: "Upgrade",
+			"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+			"Sec-WebSocket-Version": "13",
+		},
+	});
+	return {status: response.status, body: await response.text()};
+}
+
+test("a Response from upgradeWebSocket's promise rejects the handshake", async () => {
+	const events: string[] = [];
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.upgradeWebSocket(
+				(async () => new Response("nope", {status: 401}))(),
+			);
+		});
+		addShovelListener("websocketopen", () => events.push("open"));
+	});
+	expect(await rejectedHandshake(url)).toEqual({status: 401, body: "nope"});
+	expect(events).toEqual([]);
+}, 5000);
+
+test("a thrown HTTPError from upgradeWebSocket's promise keeps its status", async () => {
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.upgradeWebSocket(Promise.reject(new Unauthorized("bad token")));
+		});
+	});
+	const {status, body} = await rejectedHandshake(url);
+	expect(status).toBe(401);
+	expect(body).toContain("bad token");
+}, 5000);
+
+test("upgradeWebSocket with an invalid value is a 500", async () => {
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.upgradeWebSocket(Promise.resolve(null));
+		});
+	});
+	expect((await rejectedHandshake(url)).status).toBe(500);
+}, 5000);
+
+test("messages wait for an async websocketopen", async () => {
+	const order: string[] = [];
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.upgradeWebSocket();
+		});
+		addShovelListener("websocketopen", (async (event: any) => {
+			await new Promise((r) => setTimeout(r, 50));
+			event.source.subscribe("ready");
+			order.push("open");
+		}) as any);
+		addShovelListener("websocketmessage", (event: any) => {
+			order.push(`message ${event.data}`);
+			event.source.send(`echo: ${event.data}`);
+		});
+	});
+
+	const ws = await connect(url);
+	const echoed = waitForMessage(ws);
+	// Sent as soon as the client sees the socket open, well within the
+	// open handler's 50ms
+	ws.send("1");
+	expect(await echoed).toBe("echo: 1");
+	expect(order).toEqual(["open", "message 1"]);
+	ws.close();
+	await waitForClose(ws);
+}, 5000);
+
+test("an invalid close() throws in the handler and leaves the socket usable", async () => {
+	const errors: string[] = [];
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.upgradeWebSocket();
+		});
+		addShovelListener("websocketmessage", (event: any) => {
+			for (const [code, reason] of [
+				[1006, "reserved"],
+				[1000, "x".repeat(124)],
+			] as const) {
+				try {
+					event.source.close(code, reason);
+				} catch (err) {
+					errors.push((err as DOMException).name);
+				}
+			}
+			event.source.send("still open");
+			event.source.close(4000, "bye");
+		});
+	});
+
+	const ws = await connect(url);
+	const message = waitForMessage(ws);
+	const closed = waitForClose(ws);
+	ws.send("go");
+	expect(await message).toBe("still open");
+	expect(await closed).toEqual({code: 4000, reason: "bye"});
+	expect(errors).toEqual(["InvalidAccessError", "SyntaxError"]);
 }, 5000);

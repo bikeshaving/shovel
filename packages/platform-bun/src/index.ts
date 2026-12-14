@@ -355,6 +355,7 @@ export class BunPlatform {
 				sendFrame: (id: string, data: string | ArrayBuffer) => void;
 				closeConnection: (id: string, code?: number, reason?: string) => void;
 			}) => void;
+			sendWebSocketOpen?: (id: string) => void;
 			sendWebSocketMessage?: (id: string, data: string | ArrayBuffer) => void;
 			sendWebSocketClose?: (
 				id: string,

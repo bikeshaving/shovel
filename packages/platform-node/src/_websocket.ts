@@ -12,9 +12,8 @@
  *
  * Lessons carried over from prior PR (#82 review cycles):
  * - Dispatch `websocketopen` first on the connection's ordered queue, once
- *   the socket is live, so it runs before any message.
- * - Flush buffered frames AFTER `ws.on("message")` / `ws.on("close")` are
- *   attached — otherwise an immediate close frame gets dropped.
+ *   the socket is live, so it (including its async work) runs before any
+ *   message.
  * - Serialize per-connection dispatch so handlers observe messages in
  *   arrival order.
  * - Defer removing the connection from the local registry until AFTER
@@ -42,11 +41,6 @@ import {
 } from "@b9g/platform/runtime";
 
 const logger = getLogger(["shovel", "platform", "node", "websocket"]);
-
-/** Frames buffered between `upgradeWebSocket()` and the real socket coming up. */
-type PendingFrame =
-	| {type: "send"; data: string | ArrayBuffer}
-	| {type: "close"; code?: number; reason?: string};
 
 /**
  * Install an upgrade listener. Returns a cleanup function that removes the
@@ -113,40 +107,20 @@ export function attachNodeWebSocketHandler(
 			return;
 		}
 
-		// User code first gets the connection in websocketopen, after the
-		// relay is rebound to the live socket, so this buffer is a safeguard
-		const pending: PendingFrame[] = [];
-		let realWs: any = null;
 		// Track socket death from listener entry: a client that aborts during
 		// a slow handler (before our later once("close") guard exists) must
-		// not leave the accepted connection's subscriptions leaking with an
-		// unbounded pending buffer.
+		// not leave the accepted connection's resources leaking.
 		let socketClosed = false;
 		socket.once("close", () => {
 			socketClosed = true;
 		});
 
-		const flushPending = (ws: any) => {
-			for (const frame of pending) {
-				if (frame.type === "send") {
-					ws.send(frame.data);
-				} else {
-					ws.close(frame.code ?? 1000, frame.reason ?? "");
-				}
-			}
-			pending.length = 0;
-		};
-
-		// Buffering relay: forwards to `realWs` once set, otherwise queues.
+		// User code first gets the connection in websocketopen, after the
+		// relay below is rebound to the live socket, so nothing can be sent
+		// or closed through this one.
 		const relay: WebSocketRelay = {
-			send(_id, data) {
-				if (realWs) realWs.send(data);
-				else pending.push({type: "send", data});
-			},
-			close(_id, code, reason) {
-				if (realWs) realWs.close(code ?? 1000, reason ?? "");
-				else pending.push({type: "close", code, reason});
-			},
+			send() {},
+			close() {},
 		};
 
 		let event: ShovelFetchEvent;
@@ -225,11 +199,9 @@ export function attachNodeWebSocketHandler(
 		});
 		wss.handleUpgrade(req, socket, head, (ws: any) => {
 			upgraded = true;
-			realWs = ws;
 			connections.set(conn.id, {conn, ws});
 
-			// Rebind the connection's relay directly to the live socket so that
-			// subsequent `conn.send()` doesn't go through the buffer.
+			// Bind the connection's relay to the live socket.
 			conn[kBindRelay]({
 				send(_id, data) {
 					ws.send(data);
@@ -242,10 +214,6 @@ export function attachNodeWebSocketHandler(
 			// First on the connection's queue, so it runs before any message
 			enqueue(conn.id, () => dispatchWebSocketOpen(registration, conn));
 
-			// IMPORTANT: attach listeners BEFORE flushing buffered frames.
-			// If the handler called conn.close() during upgrade, the buffered
-			// close frame triggers ws.close() which triggers "close" — we
-			// need the listener in place to see it.
 			ws.on("message", (data: Buffer, isBinary: boolean) => {
 				const payload = isBinary ? toArrayBuffer(data) : data.toString("utf8");
 				enqueue(conn.id, () =>
@@ -277,9 +245,6 @@ export function attachNodeWebSocketHandler(
 			ws.on("error", (err: Error) => {
 				logger.error("WebSocket error: {error}", {error: err});
 			});
-
-			// Now safe to flush any frames produced during the fetch handler.
-			flushPending(ws);
 		});
 	};
 
@@ -344,6 +309,7 @@ export function attachNodePoolWebSocketHandler(
 			sendFrame: (id: string, data: string | ArrayBuffer) => void;
 			closeConnection: (id: string, code?: number, reason?: string) => void;
 		}) => void;
+		sendWebSocketOpen?: (id: string) => void;
 		sendWebSocketMessage?: (id: string, data: string | ArrayBuffer) => void;
 		sendWebSocketClose?: (
 			id: string,
@@ -379,54 +345,17 @@ export function attachNodePoolWebSocketHandler(
 
 	// connectionID → live ws socket
 	const liveSockets = new Map<string, any>();
-	// connectionID → frames queued before the physical socket is live
-	const pendingFrames = new Map<string, PendingFrame[]>();
-	// Insert-time TTL sweep: frames can arrive BEFORE the adapter learns the
-	// connection id (the worker sends inside the upgrade handler, and
-	// postMessage ordering delivers ws:send ahead of the upgrade result), so
-	// buffering must accept unknown ids. Entries for ids that never become
-	// live sockets are evicted opportunistically instead of leaking forever.
-	const pendingFrameBirth = new Map<string, number>();
-	const PENDING_FRAME_TTL = 60_000;
-	function sweepPendingFrames(now: number): void {
-		for (const [id, born] of pendingFrameBirth) {
-			if (now - born > PENDING_FRAME_TTL) {
-				pendingFrameBirth.delete(id);
-				pendingFrames.delete(id);
-			}
-		}
-	}
-	function bufferPendingFrame(id: string, frame: PendingFrame): void {
-		const now = Date.now();
-		sweepPendingFrames(now);
-		let q = pendingFrames.get(id);
-		if (!q) {
-			q = [];
-			pendingFrames.set(id, q);
-			pendingFrameBirth.set(id, now);
-		}
-		q.push(frame);
-	}
 
+	// The worker dispatches websocketopen only after the ws:open this adapter
+	// sends once the socket is live, so every frame it sends is for a live
+	// socket or one that has since closed. Frames for an id with no socket
+	// are dropped: there is nothing to buffer for.
 	pool.setWebSocketHandlers?.({
 		sendFrame(connectionID, data) {
-			const ws = liveSockets.get(connectionID);
-			if (ws) {
-				ws.send(data);
-			} else {
-				// Frames generated during the worker's fetch handler can arrive
-				// before the supervisor completes the physical handshake —
-				// buffer them until the socket is live.
-				bufferPendingFrame(connectionID, {type: "send", data});
-			}
+			liveSockets.get(connectionID)?.send(data);
 		},
 		closeConnection(connectionID, code, reason) {
-			const ws = liveSockets.get(connectionID);
-			if (ws) {
-				ws.close(code ?? 1000, reason ?? "");
-			} else {
-				bufferPendingFrame(connectionID, {type: "close", code, reason});
-			}
+			liveSockets.get(connectionID)?.close(code ?? 1000, reason ?? "");
 		},
 	});
 
@@ -485,9 +414,8 @@ export function attachNodePoolWebSocketHandler(
 				if (socketClosed || socket.destroyed) {
 					// Client aborted while the worker was accepting: synthesize
 					// the close now — the once("close") guard below would never
-					// fire for an already-dead socket.
-					pendingFrames.delete(connectionID);
-					pendingFrameBirth.delete(connectionID);
+					// fire for an already-dead socket. The connection never
+					// opened, so the worker drops it without any event.
 					pool.sendWebSocketClose?.(
 						connectionID,
 						1006,
@@ -511,13 +439,10 @@ export function attachNodePoolWebSocketHandler(
 				// Mirror the direct-mode guard: handleUpgrade destroys the socket
 				// without invoking the callback on a client abort or malformed
 				// handshake. The worker already registered the connection —
-				// synthesize a close so it releases subscriptions, and drop any
-				// buffered frames.
+				// synthesize a close so it drops it.
 				let upgraded = false;
 				socket.once("close", () => {
 					if (!upgraded) {
-						pendingFrames.delete(connectionID);
-						pendingFrameBirth.delete(connectionID);
 						pool.sendWebSocketClose?.(
 							connectionID,
 							1006,
@@ -529,7 +454,8 @@ export function attachNodePoolWebSocketHandler(
 				wss.handleUpgrade(req, socket, head, (ws: any) => {
 					upgraded = true;
 					liveSockets.set(connectionID, ws);
-					// Attach inbound listeners BEFORE flushing buffered frames.
+					// Before any ws:message, so websocketopen comes first
+					pool.sendWebSocketOpen?.(connectionID);
 					ws.on("message", (data: Buffer, isBinary: boolean) => {
 						const payload = isBinary
 							? toArrayBuffer(data)
@@ -538,8 +464,6 @@ export function attachNodePoolWebSocketHandler(
 					});
 					ws.on("close", (code: number, reason: Buffer) => {
 						liveSockets.delete(connectionID);
-						pendingFrames.delete(connectionID);
-						pendingFrameBirth.delete(connectionID);
 						pool.sendWebSocketClose?.(
 							connectionID,
 							code,
@@ -552,36 +476,20 @@ export function attachNodePoolWebSocketHandler(
 					ws.on("error", (err: Error) => {
 						logger.error("Pool WebSocket error: {error}", {error: err});
 					});
-					// Flush any frames queued by the worker before the socket
-					// became live (conn.send() during the fetch handler).
-					const queued = pendingFrames.get(connectionID);
-					if (queued) {
-						pendingFrames.delete(connectionID);
-						pendingFrameBirth.delete(connectionID);
-						for (const frame of queued) {
-							if (frame.type === "send") ws.send(frame.data);
-							else ws.close(frame.code ?? 1000, frame.reason ?? "");
-						}
-					}
 				});
 			} catch (err) {
 				logger.error("Failed to complete pool WS handshake: {error}", {
 					error: err,
 				});
-				// The worker has already accepted the upgrade and may hold BC
-				// subscriptions on its ShovelWebSocketConnection. Synthesize a
-				// close back through the pool so the worker drops the connection
-				// — otherwise it leaks as a phantom holding live subscriptions.
+				// The worker has already accepted the upgrade. Synthesize a
+				// close back through the pool so the worker drops the
+				// connection instead of leaking it as a phantom.
 				pool.sendWebSocketClose?.(
 					connectionID,
 					1011,
 					"WebSocket handshake failed",
 					false,
 				);
-				// The handshake callback that flushes+clears these never ran, so
-				// drop any frames the worker buffered before the socket went live.
-				pendingFrames.delete(connectionID);
-				pendingFrameBirth.delete(connectionID);
 				writeErrorAndDestroy(socket, 500, "WebSocket support unavailable");
 			}
 			return;

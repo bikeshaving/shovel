@@ -592,6 +592,19 @@ export class ServiceWorkerPool {
 		}
 	}
 
+	/**
+	 * Tell the owning worker that the socket for an accepted connection is
+	 * live, so it dispatches `websocketopen`. Adapters call this once the
+	 * handshake completes, before forwarding any frame. A connection whose
+	 * handshake never completes gets only `sendWebSocketClose`, and the worker
+	 * drops it without dispatching any event.
+	 */
+	sendWebSocketOpen(connectionID: string): void {
+		const owner = this.#wsConnectionOwners.get(connectionID);
+		if (!owner) return;
+		owner.postMessage({type: "ws:open", connectionID});
+	}
+
 	/** Route an inbound WS frame from the platform socket to the owning worker. */
 	sendWebSocketMessage(connectionID: string, data: string | ArrayBuffer): void {
 		const owner = this.#wsConnectionOwners.get(connectionID);
@@ -766,7 +779,16 @@ export class ServiceWorkerPool {
 
 			case "ws:send": {
 				const m = message as WorkerWSSendMessage;
-				this.#wsHandlers?.sendFrame(m.connectionID, m.data);
+				// A throw here would escape the worker's message listener and
+				// could take the supervisor process down with it.
+				try {
+					this.#wsHandlers?.sendFrame(m.connectionID, m.data);
+				} catch (err) {
+					logger.error("Failed to send on WebSocket {id}: {error}", {
+						id: m.connectionID,
+						error: err,
+					});
+				}
 				break;
 			}
 
@@ -776,7 +798,14 @@ export class ServiceWorkerPool {
 				// ws.close() on the real socket; the real-socket close
 				// eventually arrives and triggers sendWebSocketClose back
 				// into the pool for owner cleanup.
-				this.#wsHandlers?.closeConnection(m.connectionID, m.code, m.reason);
+				try {
+					this.#wsHandlers?.closeConnection(m.connectionID, m.code, m.reason);
+				} catch (err) {
+					logger.error("Failed to close WebSocket {id}: {error}", {
+						id: m.connectionID,
+						error: err,
+					});
+				}
 				break;
 			}
 

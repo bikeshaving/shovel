@@ -8,10 +8,14 @@ import {
 	dispatchWebSocketOpen,
 	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
+	createOrderedDispatch,
+	errorToResponse,
+	isWebSocketUpgradeRequest,
 	kGetUpgradeResult,
 	kGetConnectionState,
 	runLifecycle,
 } from "../src/runtime.js";
+import {Unauthorized} from "@b9g/http-errors";
 import type {WebSocketRelay} from "../src/runtime.js";
 
 /**
@@ -132,24 +136,46 @@ test("upgradeWebSocket accepts with a connection that has a UUID id", async () =
 	expect(conn.data).toBeUndefined();
 });
 
-test("upgradeWebSocket throws without Upgrade header", async () => {
+test("upgradeWebSocket answers a request that isn't a handshake with 426", async () => {
 	const registration = await setupScope();
 	const {relay} = createMockRelay();
 
-	let caught: Error | null = null;
 	addShovelListener("fetch", (event: any) => {
-		try {
-			event.upgradeWebSocket();
-		} catch (err) {
-			caught = err as Error;
-			event.respondWith(new Response("not ws", {status: 400}));
-		}
+		event.upgradeWebSocket({data: {userId: "alice"}});
 	});
 
-	const request = new Request("http://localhost/plain");
-	await dispatchFetchEvent(registration, request, {wsRelay: relay});
-	expect(caught).not.toBeNull();
-	expect(caught!.message).toMatch(/Upgrade: websocket/);
+	for (const request of [
+		new Request("http://localhost/ws"),
+		// Not a GET
+		new Request("http://localhost/ws", {
+			method: "POST",
+			headers: {Upgrade: "websocket"},
+			body: "x",
+		}),
+	]) {
+		const {event, response} = await dispatchFetchEvent(registration, request, {
+			wsRelay: relay,
+		});
+		expect(response!.status).toBe(426);
+		expect(response!.headers.get("upgrade")).toBe("websocket");
+		expect(event[kGetUpgradeResult]()).toBeNull();
+	}
+});
+
+test("isWebSocketUpgradeRequest tokenises the Upgrade header and requires GET", () => {
+	const req = (upgrade: string | null, method = "GET") =>
+		new Request("http://localhost/ws", {
+			method,
+			headers: upgrade === null ? {} : {Upgrade: upgrade},
+		});
+	expect(isWebSocketUpgradeRequest(req("websocket"))).toBe(true);
+	expect(isWebSocketUpgradeRequest(req("WebSocket"))).toBe(true);
+	expect(isWebSocketUpgradeRequest(req("h2c, WebSocket"))).toBe(true);
+	expect(isWebSocketUpgradeRequest(req(" websocket ,foo"))).toBe(true);
+	expect(isWebSocketUpgradeRequest(req("websocketx"))).toBe(false);
+	expect(isWebSocketUpgradeRequest(req("h2c"))).toBe(false);
+	expect(isWebSocketUpgradeRequest(req(null))).toBe(false);
+	expect(isWebSocketUpgradeRequest(req("websocket", "HEAD"))).toBe(false);
 });
 
 test("upgradeWebSocket can't follow respondWith, or be called twice", async () => {
@@ -230,20 +256,84 @@ test("upgradeWebSocket rejects with a Response", async () => {
 		);
 	});
 
-	let accepted = false;
 	const {event, response} = await dispatchFetchEvent(
 		registration,
 		upgradeRequest(),
-		{
-			wsRelay: relay,
-			onUpgrade() {
-				accepted = true;
-			},
-		},
+		{wsRelay: relay},
 	);
 	expect(response!.status).toBe(401);
 	expect(event[kGetUpgradeResult]()).toBeNull();
-	expect(accepted).toBe(false);
+});
+
+test("upgradeWebSocket rejects with a plain Response", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket(new Response("Forbidden", {status: 403}));
+	});
+
+	const {event, response} = await dispatchFetchEvent(
+		registration,
+		upgradeRequest(),
+		{wsRelay: relay},
+	);
+	expect(response!.status).toBe(403);
+	expect(event[kGetUpgradeResult]()).toBeNull();
+});
+
+test("upgradeWebSocket accepts a promise of undefined", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket(Promise.resolve(undefined));
+	});
+
+	const conn = await accept(registration, relay);
+	expect(conn.data).toBeUndefined();
+});
+
+test("upgradeWebSocket treats a value other than undefined, an object or a Response as an error", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	let value: unknown;
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket(value);
+	});
+
+	for (value of [null, false, "yes", 1, Promise.resolve(null)]) {
+		let caught: unknown = null;
+		try {
+			await dispatchFetchEvent(registration, upgradeRequest(), {
+				wsRelay: relay,
+			});
+		} catch (err) {
+			caught = err;
+		}
+		expect(caught).toBeInstanceOf(TypeError);
+		expect(String(caught)).toContain("upgradeWebSocket() accepts");
+		// Adapters turn it into a 500
+		expect(errorToResponse(caught).status).toBe(500);
+	}
+});
+
+test("a thrown HTTPError keeps its status through errorToResponse", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+
+	addShovelListener("fetch", (event: any) => {
+		event.upgradeWebSocket(Promise.reject(new Unauthorized("bad token")));
+	});
+
+	let caught: unknown = null;
+	try {
+		await dispatchFetchEvent(registration, upgradeRequest(), {wsRelay: relay});
+	} catch (err) {
+		caught = err;
+	}
+	expect(errorToResponse(caught).status).toBe(401);
 });
 
 test("a rejected upgradeWebSocket promise propagates its error", async () => {
@@ -296,25 +386,6 @@ test("event.cookieStore changes during upgrade are visible to adapters", async (
 	expect(event.cookieStore.hasChanges()).toBe(true);
 	const headers = event.cookieStore.getSetCookieHeaders();
 	expect(headers.some((h) => h.startsWith("session=abc123"))).toBe(true);
-});
-
-test("onUpgrade fires once the upgrade is accepted", async () => {
-	const registration = await setupScope();
-	const {relay} = createMockRelay();
-
-	addShovelListener("fetch", (event: any) => {
-		event.upgradeWebSocket(Promise.resolve({}));
-	});
-
-	let observed: ShovelWebSocketConnection | null = null;
-	const {event} = await dispatchFetchEvent(registration, upgradeRequest(), {
-		wsRelay: relay,
-		onUpgrade(conn) {
-			observed = conn;
-		},
-	});
-	expect(observed).not.toBeNull();
-	expect(observed!).toBe(event[kGetUpgradeResult]()!);
 });
 
 test("websocketopen fires with source, and can send and subscribe", async () => {
@@ -792,4 +863,220 @@ test("websocketmessage waitUntil does not head-of-line block later frames", asyn
 	releaseSlow();
 	await Promise.all(platformPromises);
 	expect(order).toEqual(["handle:1", "handle:2", "waitUntil:1"]);
+});
+
+// ─── close() validation ────────────────────────────────────────────────────
+
+test("close() rejects codes an endpoint can't send, and leaves the connection open", async () => {
+	const {relay, sends, closes} = createMockRelay();
+	const conn = new ShovelWebSocketConnection({
+		id: "cbad",
+		url: "http://localhost/ws",
+		relay,
+	});
+	for (const code of [
+		0, 999, 1004, 1005, 1006, 1015, 1016, 2000, 2999, 5000, 1000.5,
+	]) {
+		let caught: unknown = null;
+		try {
+			conn.close(code);
+		} catch (err) {
+			caught = err;
+		}
+		expect(caught).toBeInstanceOf(DOMException);
+		expect((caught as DOMException).name).toBe("InvalidAccessError");
+	}
+	expect(closes).toEqual([]);
+	// Still open
+	conn.send("still here");
+	expect(sends).toEqual([{id: "cbad", data: "still here"}]);
+	conn.close(4000, "done");
+	expect(closes).toEqual([{id: "cbad", code: 4000, reason: "done"}]);
+});
+
+test("close() accepts the codes a server sends", () => {
+	for (const code of [
+		1000, 1001, 1002, 1003, 1007, 1008, 1011, 1014, 3000, 4999,
+	]) {
+		const {relay, closes} = createMockRelay();
+		const conn = new ShovelWebSocketConnection({
+			id: `c${code}`,
+			url: "http://localhost/ws",
+			relay,
+		});
+		conn.close(code);
+		expect(closes).toEqual([{id: `c${code}`, code, reason: undefined}]);
+	}
+});
+
+test("close() rejects a reason over 123 bytes of UTF-8", () => {
+	const {relay, closes} = createMockRelay();
+	const conn = new ShovelWebSocketConnection({
+		id: "creason",
+		url: "http://localhost/ws",
+		relay,
+	});
+	// 62 two-byte characters: 124 bytes, though only 62 UTF-16 units
+	let caught: unknown = null;
+	try {
+		conn.close(1000, "é".repeat(62));
+	} catch (err) {
+		caught = err;
+	}
+	expect(caught).toBeInstanceOf(DOMException);
+	expect((caught as DOMException).name).toBe("SyntaxError");
+	expect(closes).toEqual([]);
+	conn.close(1000, "x".repeat(123));
+	expect(closes).toEqual([
+		{id: "creason", code: 1000, reason: "x".repeat(123)},
+	]);
+});
+
+test("a close() the relay refuses doesn't mark the connection closed", () => {
+	const sends: unknown[] = [];
+	let refuse = true;
+	const conn = new ShovelWebSocketConnection({
+		id: "crefuse",
+		url: "http://localhost/ws",
+		relay: {
+			send(_id, data) {
+				sends.push(data);
+			},
+			close() {
+				if (refuse) throw new Error("socket refused");
+			},
+		},
+	});
+	expect(() => conn.close(1000)).toThrow("socket refused");
+	conn.send("after");
+	expect(sends).toEqual(["after"]);
+	refuse = false;
+	conn.close(1000);
+	conn.send("dropped");
+	expect(sends).toEqual(["after"]);
+});
+
+// ─── State-change hook ─────────────────────────────────────────────────────
+
+test("onStateChange reports subscription changes, not no-ops", () => {
+	const {relay} = createMockRelay();
+	let changes = 0;
+	const conn = new ShovelWebSocketConnection({
+		id: "chook",
+		url: "http://localhost/ws",
+		relay,
+		onStateChange: () => changes++,
+	});
+	conn.subscribe("a");
+	conn.subscribe("a");
+	conn.unsubscribe("b");
+	expect(changes).toBe(1);
+	conn.unsubscribe("a");
+	expect(changes).toBe(2);
+	conn.close();
+	conn.subscribe("c");
+	expect(changes).toBe(2);
+	conn._releaseSubscriptions();
+});
+
+// ─── Extension promises ────────────────────────────────────────────────────
+
+async function captureUnhandled(fn: () => Promise<void>): Promise<unknown[]> {
+	const unhandled: unknown[] = [];
+	const onUnhandled = (reason: unknown) => unhandled.push(reason);
+	process.on("unhandledRejection", onUnhandled);
+	try {
+		await fn();
+		await new Promise((r) => setTimeout(r, 20));
+	} finally {
+		process.off("unhandledRejection", onUnhandled);
+	}
+	return unhandled;
+}
+
+test("a rejected waitUntil() in websocketopen or websocketmessage is handled", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+	addShovelListener("websocketopen", (event: any) => {
+		event.waitUntil(Promise.reject(new Error("open background failed")));
+	});
+	addShovelListener("websocketmessage", (event: any) => {
+		event.waitUntil(Promise.reject(new Error("message background failed")));
+	});
+	const conn = new ShovelWebSocketConnection({
+		id: "creject",
+		url: "http://localhost/ws",
+		relay,
+	});
+
+	const unhandled = await captureUnhandled(async () => {
+		await dispatchWebSocketOpen(registration, conn);
+		await dispatchWebSocketMessage(registration, conn, "hi");
+	});
+	expect(unhandled).toEqual([]);
+});
+
+test("messages wait for an async websocketopen, including its waitUntil()", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+	const order: string[] = [];
+	addShovelListener("websocketopen", (async (event: any) => {
+		event.waitUntil(
+			new Promise((r) => setTimeout(r, 30)).then(() => {
+				order.push("open waitUntil");
+			}),
+		);
+		await new Promise((r) => setTimeout(r, 10));
+		event.source.subscribe("room:async-open");
+		order.push("open");
+	}) as any);
+	addShovelListener("websocketmessage", (event: any) => {
+		order.push(`message ${event.data}`);
+	});
+	const conn = new ShovelWebSocketConnection({
+		id: "casync",
+		url: "http://localhost/ws",
+		relay,
+	});
+
+	const {enqueue, drain} = createOrderedDispatch();
+	enqueue(conn.id, () => dispatchWebSocketOpen(registration, conn));
+	enqueue(conn.id, () => dispatchWebSocketMessage(registration, conn, "1"));
+	enqueue(conn.id, () => dispatchWebSocketMessage(registration, conn, "2"));
+	await drain();
+	expect(order).toEqual(["open", "open waitUntil", "message 1", "message 2"]);
+	expect(conn[kGetConnectionState]().subscribedChannels).toEqual([
+		"room:async-open",
+	]);
+	conn._releaseSubscriptions();
+});
+
+test("a rejected websocketopen doesn't hold up messages", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+	const order: string[] = [];
+	addShovelListener("websocketopen", (async () => {
+		await new Promise((r) => setTimeout(r, 10));
+		throw new Error("open failed");
+	}) as any);
+	addShovelListener("websocketopen", (event: any) => {
+		event.waitUntil(Promise.reject(new Error("open waitUntil failed")));
+	});
+	addShovelListener("websocketmessage", (event: any) => {
+		order.push(`message ${event.data}`);
+	});
+	const conn = new ShovelWebSocketConnection({
+		id: "copenfail",
+		url: "http://localhost/ws",
+		relay,
+	});
+
+	const unhandled = await captureUnhandled(async () => {
+		const {enqueue, drain} = createOrderedDispatch();
+		enqueue(conn.id, () => dispatchWebSocketOpen(registration, conn));
+		enqueue(conn.id, () => dispatchWebSocketMessage(registration, conn, "1"));
+		await drain();
+	});
+	expect(order).toEqual(["message 1"]);
+	expect(unhandled).toEqual([]);
 });

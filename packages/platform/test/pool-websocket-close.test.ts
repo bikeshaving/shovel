@@ -190,3 +190,64 @@ test("reload posts ws:close to active pool-owned connections", async () => {
 
 	await reloadPromise;
 });
+
+test("sendWebSocketOpen posts ws:open to the owning worker, before its messages", async () => {
+	const fakeWorker = new FakeWorker();
+	const pool = await buildPool(fakeWorker);
+	await registerOwner(pool, fakeWorker, "conn-3");
+
+	pool.sendWebSocketOpen("conn-3");
+	pool.sendWebSocketMessage("conn-3", "hi");
+	// Unknown ids go nowhere
+	pool.sendWebSocketOpen("conn-unknown");
+
+	const wsMessages = fakeWorker.received.filter((m) =>
+		m.type?.startsWith("ws:"),
+	);
+	expect(wsMessages).toEqual([
+		{type: "ws:open", connectionID: "conn-3"},
+		{type: "ws:message", connectionID: "conn-3", data: "hi"},
+	]);
+	await pool.terminate();
+});
+
+test("a throwing platform handler for ws:send or ws:close doesn't escape", async () => {
+	const fakeWorker = new FakeWorker();
+	const pool = await buildPool(fakeWorker);
+	await registerOwner(pool, fakeWorker, "conn-4");
+
+	const attempts: string[] = [];
+	pool.setWebSocketHandlers({
+		sendFrame() {
+			attempts.push("send");
+			throw new Error("send failed");
+		},
+		closeConnection(id, code, reason) {
+			attempts.push("close");
+			if (code === 1000) throw new RangeError("invalid close");
+			setTimeout(
+				() => pool.sendWebSocketClose(id, code ?? 1000, reason ?? "", true),
+				0,
+			);
+		},
+	});
+
+	// Delivered the way a worker's messages are: through its listener
+	expect(() =>
+		fakeWorker.fireMessage({
+			type: "ws:send",
+			connectionID: "conn-4",
+			data: "x",
+		}),
+	).not.toThrow();
+	expect(() =>
+		fakeWorker.fireMessage({
+			type: "ws:close",
+			connectionID: "conn-4",
+			code: 1000,
+			reason: "",
+		}),
+	).not.toThrow();
+	expect(attempts).toEqual(["send", "close"]);
+	await pool.terminate();
+});

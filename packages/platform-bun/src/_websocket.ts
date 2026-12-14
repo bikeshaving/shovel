@@ -10,7 +10,8 @@
  *
  * Lessons baked in from prior PR:
  * - `websocketopen` is dispatched from `websocket.open`, first on the
- *   connection's ordered queue, once the socket is live.
+ *   connection's ordered queue, once the socket is live; messages wait for
+ *   its async work.
  * - Per-connection dispatch chain serializes messages in arrival order.
  * - Connection removal deferred until AFTER websocketclose handlers run.
  * - Binary frames preserve byteOffset/byteLength via buffer slicing.
@@ -26,6 +27,7 @@ import {
 	dispatchWebSocketOpen,
 	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
+	isWebSocketUpgradeRequest,
 	kBindRelay,
 	kGetUpgradeResult,
 	type WebSocketRelay,
@@ -36,10 +38,6 @@ import {
 } from "@b9g/platform/runtime";
 
 const logger = getLogger(["shovel", "platform", "bun", "websocket"]);
-
-type PendingFrame =
-	| {type: "send"; data: string | ArrayBuffer}
-	| {type: "close"; code?: number; reason?: string};
 
 /**
  * Per-WebSocket attachment data stored on `ServerWebSocket.data`.
@@ -66,6 +64,7 @@ export function createBunPoolWebSocketAdapter(pool: {
 		sendFrame: (id: string, data: string | ArrayBuffer) => void;
 		closeConnection: (id: string, code?: number, reason?: string) => void;
 	}) => void;
+	sendWebSocketOpen?: (id: string) => void;
 	sendWebSocketMessage: (id: string, data: string | ArrayBuffer) => void;
 	sendWebSocketClose: (
 		id: string,
@@ -84,50 +83,16 @@ export function createBunPoolWebSocketAdapter(pool: {
 	cleanup: () => Promise<void>;
 } {
 	const liveSockets = new Map<string, any>();
-	const pendingFrames = new Map<string, PendingFrame[]>();
-	// Insert-time TTL sweep: frames can arrive BEFORE the adapter learns the
-	// connection id (the worker sends inside the upgrade handler, and
-	// postMessage ordering delivers ws:send ahead of the upgrade result), so
-	// buffering must accept unknown ids. Entries for ids that never become
-	// live sockets are evicted opportunistically instead of leaking forever.
-	const pendingFrameBirth = new Map<string, number>();
-	const PENDING_FRAME_TTL = 60_000;
-	function sweepPendingFrames(now: number): void {
-		for (const [id, born] of pendingFrameBirth) {
-			if (now - born > PENDING_FRAME_TTL) {
-				pendingFrameBirth.delete(id);
-				pendingFrames.delete(id);
-			}
-		}
-	}
-	function bufferPendingFrame(id: string, frame: PendingFrame): void {
-		const now = Date.now();
-		sweepPendingFrames(now);
-		let q = pendingFrames.get(id);
-		if (!q) {
-			q = [];
-			pendingFrames.set(id, q);
-			pendingFrameBirth.set(id, now);
-		}
-		q.push(frame);
-	}
 
+	// The worker dispatches websocketopen only after the ws:open sent from
+	// `websocket.open`, so every frame it sends is for a live socket or one
+	// that has since closed. Frames for an id with no socket are dropped.
 	pool.setWebSocketHandlers({
 		sendFrame(connectionID, data) {
-			const ws = liveSockets.get(connectionID);
-			if (ws) {
-				ws.send(data);
-			} else {
-				bufferPendingFrame(connectionID, {type: "send", data});
-			}
+			liveSockets.get(connectionID)?.send(data);
 		},
 		closeConnection(connectionID, code, reason) {
-			const ws = liveSockets.get(connectionID);
-			if (ws) {
-				ws.close(code ?? 1000, reason ?? "");
-			} else {
-				bufferPendingFrame(connectionID, {type: "close", code, reason});
-			}
+			liveSockets.get(connectionID)?.close(code ?? 1000, reason ?? "");
 		},
 	});
 
@@ -135,9 +100,7 @@ export function createBunPoolWebSocketAdapter(pool: {
 		request: Request,
 		server: any,
 	): Promise<Response | undefined> => {
-		const isUpgrade =
-			request.headers.get("upgrade")?.toLowerCase() === "websocket";
-		if (!isUpgrade) {
+		if (!isWebSocketUpgradeRequest(request)) {
 			try {
 				return await pool.handleRequest(request);
 			} catch (err) {
@@ -176,16 +139,14 @@ export function createBunPoolWebSocketAdapter(pool: {
 			headers: upgradeHeaders,
 		});
 		if (!ok) {
+			// The connection never opened: the worker drops it without
+			// dispatching any event.
 			pool.sendWebSocketClose(
 				result.connectionID,
 				1006,
 				"Upgrade failed",
 				false,
 			);
-			// The `open` callback that normally flushes+clears these never fires
-			// on a failed upgrade, so drop any frames the handler buffered.
-			pendingFrames.delete(result.connectionID);
-			pendingFrameBirth.delete(result.connectionID);
 			return new Response("WebSocket upgrade failed", {status: 500});
 		}
 		return undefined;
@@ -195,16 +156,8 @@ export function createBunPoolWebSocketAdapter(pool: {
 		open(ws: any) {
 			const data = ws.data as BunWebSocketData;
 			liveSockets.set(data.connectionId, ws);
-			// Flush frames queued before the socket became live.
-			const queued = pendingFrames.get(data.connectionId);
-			if (queued) {
-				pendingFrames.delete(data.connectionId);
-				pendingFrameBirth.delete(data.connectionId);
-				for (const frame of queued) {
-					if (frame.type === "send") ws.send(frame.data);
-					else ws.close(frame.code ?? 1000, frame.reason ?? "");
-				}
-			}
+			// Before any ws:message, so websocketopen comes first
+			pool.sendWebSocketOpen?.(data.connectionId);
 		},
 		message(ws: any, message: string | Buffer) {
 			const data = ws.data as BunWebSocketData;
@@ -222,8 +175,6 @@ export function createBunPoolWebSocketAdapter(pool: {
 		close(ws: any, code: number, reason: string) {
 			const data = ws.data as BunWebSocketData;
 			liveSockets.delete(data.connectionId);
-			pendingFrames.delete(data.connectionId);
-			pendingFrameBirth.delete(data.connectionId);
 			pool.sendWebSocketClose(data.connectionId, code, reason, code !== 1006);
 		},
 	};
@@ -279,7 +230,6 @@ export function createBunWebSocketServer(
 		{
 			conn: ShovelWebSocketConnection;
 			ws: any | null;
-			pending: PendingFrame[];
 		}
 	>();
 	const {
@@ -292,9 +242,7 @@ export function createBunWebSocketServer(
 		request: Request,
 		server: any,
 	): Promise<Response | undefined> => {
-		const isUpgrade =
-			request.headers.get("upgrade")?.toLowerCase() === "websocket";
-		if (!isUpgrade) {
+		if (!isWebSocketUpgradeRequest(request)) {
 			try {
 				return await dispatchRequest(registration, request);
 			} catch (err) {
@@ -302,22 +250,12 @@ export function createBunWebSocketServer(
 			}
 		}
 
-		// Buffering relay — holds frames until websocket.open fires.
-		const entry: {
-			conn: ShovelWebSocketConnection | null;
-			ws: any | null;
-			pending: PendingFrame[];
-		} = {conn: null, ws: null, pending: []};
-
+		// User code first gets the connection in websocketopen, after
+		// `websocket.open` rebinds the relay to the live socket, so nothing
+		// can be sent or closed through this one.
 		const relay: WebSocketRelay = {
-			send(_id, data) {
-				if (entry.ws) entry.ws.send(data);
-				else entry.pending.push({type: "send", data});
-			},
-			close(_id, code, reason) {
-				if (entry.ws) entry.ws.close(code ?? 1000, reason ?? "");
-				else entry.pending.push({type: "close", code, reason});
-			},
+			send() {},
+			close() {},
 		};
 
 		let event: ShovelFetchEvent;
@@ -338,14 +276,7 @@ export function createBunWebSocketServer(
 			return response ?? new Response("Upgrade Required", {status: 426});
 		}
 
-		// Store the SAME object the relay closed over: a copy would leave the
-		// relay's `entry.ws` permanently null (dead branch) and split state if
-		// Bun ever accepts an upgrade whose open callback doesn't fire.
-		entry.conn = conn;
-		connections.set(
-			conn.id,
-			entry as typeof entry & {conn: ShovelWebSocketConnection},
-		);
+		connections.set(conn.id, {conn, ws: null});
 
 		// Carry any Set-Cookie values the handler added via cookieStore onto
 		// the 101 handshake. Bun's `server.upgrade` accepts a `headers` option
@@ -358,8 +289,7 @@ export function createBunWebSocketServer(
 				} catch (_err) {
 					// Headers.append throws on CR/LF-bearing values. Dropping the
 					// cookie beats rejecting the upgrade: an uncaught throw here
-					// would leave the just-registered connection (and its BC
-					// subscriptions) leaking with an ever-growing pending buffer.
+					// would leave the just-registered connection leaking.
 					logger.warn("Dropping invalid Set-Cookie on upgrade");
 				}
 			}
@@ -371,9 +301,11 @@ export function createBunWebSocketServer(
 			headers: upgradeHeaders,
 		});
 		if (!ok) {
-			// Bun rejected the handshake (e.g., client disconnected). Clear
-			// runtime state including BC subscriptions to avoid a phantom.
+			// Bun refused the handshake, typically because the request lacks
+			// a valid Sec-WebSocket-Key or -Version. websocket.open will never
+			// fire, so no event is dispatched; drop the connection.
 			connections.delete(conn.id);
+			conn._releaseSubscriptions();
 			return new Response("WebSocket upgrade failed", {status: 500});
 		}
 		// Returning undefined tells Bun the request has been handed off.
@@ -393,8 +325,7 @@ export function createBunWebSocketServer(
 				return;
 			}
 			entry.ws = ws;
-			// Rebind the runtime relay to go directly to the live socket,
-			// bypassing the buffering closure we used during the fetch handler.
+			// Bind the connection's relay to the live socket.
 			entry.conn[kBindRelay]({
 				send(_id, payload) {
 					ws.send(payload);
@@ -403,12 +334,6 @@ export function createBunWebSocketServer(
 					ws.close(code ?? 1000, reason ?? "");
 				},
 			});
-			// Flush buffered frames.
-			for (const frame of entry.pending) {
-				if (frame.type === "send") ws.send(frame.data);
-				else ws.close(frame.code ?? 1000, frame.reason ?? "");
-			}
-			entry.pending.length = 0;
 			enqueueDispatch(entry.conn.id, () =>
 				dispatchWebSocketOpen(registration, entry.conn),
 			);

@@ -885,13 +885,21 @@ export interface ShovelFetchEventInit extends EventInit {
 	 * is bound to this relay so `send()` / `close()` reach the real socket.
 	 */
 	wsRelay?: WebSocketRelay;
-	/**
-	 * Called when the handler accepts an upgrade: after the value passed to
-	 * `upgradeWebSocket()` settles to something other than a Response.
-	 * Platform adapters use this to register the connection in their
-	 * isolate-local table.
-	 */
-	onUpgrade?: (connection: ShovelWebSocketConnection) => void;
+}
+
+/**
+ * Whether a request asks for a WebSocket upgrade: a GET whose `Upgrade`
+ * header lists `websocket` (comma-separated tokens, any case). Shared by
+ * `upgradeWebSocket()` and the platform adapters so they agree on which
+ * requests can upgrade.
+ */
+export function isWebSocketUpgradeRequest(request: Request): boolean {
+	if (request.method !== "GET") return false;
+	const header = request.headers.get("upgrade");
+	if (!header) return false;
+	return header
+		.split(",")
+		.some((token) => token.trim().toLowerCase() === "websocket");
 }
 
 /**
@@ -914,7 +922,6 @@ export class ShovelFetchEvent
 	#responded: boolean;
 	#platformWaitUntil?: (promise: Promise<unknown>) => void;
 	#wsRelay?: WebSocketRelay;
-	#onUpgrade?: (connection: ShovelWebSocketConnection) => void;
 	#upgradeResult: ShovelWebSocketConnection | null;
 
 	constructor(request: Request, options?: ShovelFetchEventInit) {
@@ -929,7 +936,6 @@ export class ShovelFetchEvent
 		this.#responded = false;
 		this.#platformWaitUntil = options?.platformWaitUntil;
 		this.#wsRelay = options?.wsRelay;
-		this.#onUpgrade = options?.onUpgrade;
 		this.#upgradeResult = null;
 	}
 
@@ -972,16 +978,14 @@ export class ShovelFetchEvent
 	}
 
 	upgradeWebSocket(
-		init?: WebSocketUpgradeInit | Promise<WebSocketUpgradeInit | Response>,
+		init?:
+			| WebSocketUpgradeInit
+			| Response
+			| Promise<WebSocketUpgradeInit | Response | undefined>,
 	): void {
 		if (this.#responded) {
 			throw new Error(
 				"Cannot upgradeWebSocket() after respondWith() or a previous upgradeWebSocket()",
-			);
-		}
-		if (this.request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
-			throw new Error(
-				"Cannot upgradeWebSocket() on a request without Upgrade: websocket",
 			);
 		}
 		// Like respondWith(), the claim is synchronous and the decision can be
@@ -992,6 +996,18 @@ export class ShovelFetchEvent
 				"upgradeWebSocket() must be called synchronously during event dispatch",
 				"InvalidStateError",
 			);
+		}
+		if (!isWebSocketUpgradeRequest(this.request)) {
+			// Not a WebSocket handshake (a plain GET to a socket route, say).
+			// Answer it the way HTTP says to, instead of throwing and leaving
+			// the handler with no response.
+			this.respondWith(
+				new Response("Upgrade Required", {
+					status: 426,
+					headers: {Upgrade: "websocket", Connection: "Upgrade"},
+				}),
+			);
+			return;
 		}
 		if (!this.#wsRelay) {
 			throw new Error(
@@ -1006,6 +1022,15 @@ export class ShovelFetchEvent
 			if (value instanceof Response) {
 				return value;
 			}
+			if (
+				value !== undefined &&
+				(value === null || typeof value !== "object")
+			) {
+				throw new TypeError(
+					"upgradeWebSocket() accepts undefined, {data}, or a Response " +
+						`(or a promise of one), not ${value === null ? "null" : typeof value}`,
+				);
+			}
 			const connection = new ShovelWebSocketConnection({
 				id: crypto.randomUUID(),
 				url: this.request.url,
@@ -1015,7 +1040,6 @@ export class ShovelFetchEvent
 				data: structuredClone(value?.data),
 			});
 			this.#upgradeResult = connection;
-			this.#onUpgrade?.(connection);
 			return null;
 		}) as Promise<Response>;
 		this.waitUntil(this.#responsePromise);
@@ -1220,6 +1244,7 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 	#subscribedChannels: Set<string>;
 	#subscriptions: Map<string, ShovelBroadcastChannel>;
 	#closed: boolean;
+	#onStateChange?: () => void;
 
 	constructor(options: {
 		id: string;
@@ -1227,6 +1252,13 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 		relay: WebSocketRelay;
 		data?: unknown;
 		subscribedChannels?: Iterable<string>;
+		/**
+		 * Called after `subscribe()` or `unsubscribe()` changes the persistable
+		 * state, wherever the call came from (this connection's own handler,
+		 * another connection's, a timer). Adapters that persist the state
+		 * (Cloudflare's hibernation attachment) use it to save the change.
+		 */
+		onStateChange?: () => void;
 	}) {
 		this.id = options.id;
 		this.url = options.url;
@@ -1235,6 +1267,7 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 		this.#subscribedChannels = new Set(options.subscribedChannels ?? []);
 		this.#subscriptions = new Map();
 		this.#closed = false;
+		this.#onStateChange = options.onStateChange;
 		// On a fresh upgrade, #subscribedChannels is empty.
 		// On hibernation rehydration, we re-register BC listeners for each
 		// previously-subscribed channel so forwarding resumes.
@@ -1248,10 +1281,38 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 		this.#relay.send(this.id, data);
 	}
 
+	/**
+	 * Close the connection. Arguments are checked the way WebSocket.close()
+	 * checks them, so a bad call throws here instead of inside the socket
+	 * library (or, in pool mode, in the supervisor process):
+	 * - `code` must be one an endpoint may send: 1000-1003, 1007-1014 or
+	 *   3000-4999. (WHATWG's client-side close() allows only 1000 and
+	 *   3000-4999; a server also needs codes such as 1001, 1008 and 1011.)
+	 *   Otherwise this throws an "InvalidAccessError" DOMException.
+	 * - `reason` must be at most 123 bytes of UTF-8, or this throws a
+	 *   "SyntaxError" DOMException.
+	 * The connection only counts as closed once the close has been handed to
+	 * the socket.
+	 */
 	close(code?: number, reason?: string): void {
 		if (this.#closed) return;
-		this.#closed = true;
+		if (code !== undefined && !isSendableCloseCode(code)) {
+			throw new DOMException(
+				`Invalid WebSocket close code ${code}: use 1000-1003, 1007-1014 or 3000-4999`,
+				"InvalidAccessError",
+			);
+		}
+		if (
+			reason !== undefined &&
+			new TextEncoder().encode(reason).byteLength > MAX_CLOSE_REASON_BYTES
+		) {
+			throw new DOMException(
+				`WebSocket close reason is longer than ${MAX_CLOSE_REASON_BYTES} bytes of UTF-8`,
+				"SyntaxError",
+			);
+		}
 		this.#relay.close(this.id, code, reason);
+		this.#closed = true;
 	}
 
 	subscribe(channel: string): void {
@@ -1259,6 +1320,7 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 		if (this.#subscribedChannels.has(channel)) return;
 		this.#subscribedChannels.add(channel);
 		this.#openSubscription(channel);
+		this.#onStateChange?.();
 	}
 
 	unsubscribe(channel: string): void {
@@ -1272,6 +1334,7 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 				// Best-effort unsubscribe; never propagate backend errors.
 			}
 		}
+		if (!this.#closed) this.#onStateChange?.();
 	}
 
 	/**
@@ -1428,6 +1491,21 @@ export class ShovelWebSocketCloseEvent
 		this.reason = reason;
 		this.wasClean = wasClean;
 	}
+}
+
+/** RFC 6455: a close frame's reason fits in 123 bytes (125 minus the code). */
+const MAX_CLOSE_REASON_BYTES = 123;
+
+/**
+ * Close codes an endpoint may put in a close frame: RFC 6455's defined codes
+ * minus the reserved ones (1004, 1005, 1006 and 1015), plus the registered
+ * (3000-3999) and private (4000-4999) ranges. This is also the set `ws` and
+ * workerd accept, so a code that passes never throws in the socket library.
+ */
+function isSendableCloseCode(code: number): boolean {
+	if (!Number.isInteger(code)) return false;
+	if (code >= 3000 && code <= 4999) return true;
+	return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014);
 }
 
 /**
@@ -1972,12 +2050,15 @@ export function toArrayBuffer(view: Uint8Array): ArrayBuffer {
 }
 
 /**
- * Per-connection ordered dispatch: the SYNCHRONOUS portion of handlers for
- * frames and the final close runs strictly in arrival order; work a handler
- * continues after an await (or via waitUntil) may interleave across frames
- * by design. Separate connections proceed independently. Errors are logged and never break the chain. `release`
- * drops the chain reference so long-lived pools don't retain settled
- * promise chains.
+ * Per-connection ordered dispatch: open, then each frame, then the final
+ * close, strictly in arrival order. Each task's returned promise is awaited
+ * before the next runs: `dispatchWebSocketOpen`'s waits for the open
+ * handlers' async work, while `dispatchWebSocketMessage`'s resolves right
+ * after the synchronous part of the handlers, so message work that
+ * continues after an await may interleave across frames by design.
+ * Separate connections proceed independently. Errors are logged and never
+ * break the chain. `release` drops the chain reference so long-lived pools
+ * don't retain settled promise chains.
  */
 export function createOrderedDispatch(): {
 	enqueue(id: string, task: () => Promise<void>): void;
@@ -2046,30 +2127,86 @@ export async function dispatchFetchEvent(
 }
 
 /**
- * Dispatch a `websocketmessage` event on the registration. Called by platform
- * adapters when a frame arrives on an accepted connection.
- */
-/**
- * In-flight promises from async `websocketmessage` handlers. On Node/Bun there
+ * In-flight extension promises (waitUntil, and promises returned by async
+ * listeners) from `websocketopen` and `websocketmessage`. On Node/Bun there
  * is no `platformWaitUntil` (that's Cloudflare's ctx.waitUntil), so a handler
  * doing `await db.insert(...)` would otherwise be truncated when the worker
- * shuts down and closes databases. The worker message loop drains this set
- * before `databases.closeAll()`. NOT awaited in the ordered dispatch chain —
- * that would head-of-line block later frames.
+ * shuts down and closes databases. Shutdown drains this set before
+ * `databases.closeAll()`.
  */
 const pendingMessageWork = new Set<Promise<unknown>>();
 
-/** @internal Drain outstanding async websocketmessage handler work. */
-export async function drainWebSocketMessageWork(): Promise<void> {
-	if (pendingMessageWork.size > 0) {
-		await Promise.allSettled([...pendingMessageWork]);
+/** How long shutdown waits for in-flight websocket handler work by default. */
+const WEBSOCKET_DRAIN_TIMEOUT = 4000;
+
+/**
+ * @internal Wait for outstanding async websocket handler work, up to
+ * `timeout` ms (the same budget Bun's server gives in-flight requests at
+ * shutdown). A handler that never settles must not hold shutdown hostage.
+ */
+export async function drainWebSocketMessageWork(
+	timeout: number = WEBSOCKET_DRAIN_TIMEOUT,
+): Promise<void> {
+	if (pendingMessageWork.size === 0) return;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timedOut = new Promise<"timeout">((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), timeout);
+	});
+	const result = await Promise.race([
+		Promise.allSettled([...pendingMessageWork]),
+		timedOut,
+	]);
+	clearTimeout(timer);
+	if (result === "timeout") {
+		getLogger(["shovel", "platform"]).warn(
+			"Gave up waiting for {count} websocket handler promises after {timeout}ms",
+			{count: pendingMessageWork.size, timeout},
+		);
 	}
 }
 
 /**
+ * Wait for an event's extension promises without ever rejecting: a rejected
+ * `waitUntil()` promise is logged here (an async listener's own rejection is
+ * already logged when it is absorbed). The returned promise is tracked so
+ * shutdown can drain it.
+ */
+function settleExtensions(event: ShovelExtendableEvent): Promise<void> {
+	const promises = event.getPromises();
+	if (promises.length === 0) return Promise.resolve();
+	const settled = Promise.all(
+		promises.map((promise) =>
+			Promise.resolve(promise).then(undefined, (error: unknown) => {
+				getLogger(["shovel", "platform"]).error(
+					"A {type} waitUntil() promise rejected: {error}",
+					{type: event.type, error},
+				);
+			}),
+		),
+	).then(() => {});
+	pendingMessageWork.add(settled);
+	void settled.then(() => pendingMessageWork.delete(settled));
+	return settled;
+}
+
+/**
+ * How long a connection's messages wait for its `websocketopen` handlers.
+ * Open runs once, so waiting on it is cheap; the bound keeps a handler
+ * whose promise never settles from holding the connection's messages (and
+ * its close) forever. After it, messages are delivered and the open work
+ * carries on in the background.
+ */
+const WEBSOCKET_OPEN_TIMEOUT = 10_000;
+
+/**
  * Dispatch `websocketopen` for a connection whose socket is now live.
- * Adapters enqueue it on the connection's ordered dispatch before any frame,
- * so handlers can send and subscribe before the first message arrives.
+ * Adapters enqueue it on the connection's ordered dispatch before any frame.
+ *
+ * The returned promise settles once the open handlers' extension promises
+ * do (an async listener's returned promise and its `waitUntil()`s), so an
+ * ordered queue awaiting it delivers no message until open has finished,
+ * including work after an `await`. It never rejects, and it settles after
+ * at most WEBSOCKET_OPEN_TIMEOUT ms.
  */
 export function dispatchWebSocketOpen(
 	registration: ShovelServiceWorkerRegistration,
@@ -2079,15 +2216,26 @@ export function dispatchWebSocketOpen(
 	const event = new ShovelWebSocketOpenEvent(connection, platformWaitUntil);
 	registration.dispatchEvent(event);
 	event[kEndDispatchPhase]();
-	for (const promise of event.getPromises()) {
-		const tracked = Promise.resolve(promise).finally(() => {
-			pendingMessageWork.delete(tracked);
-		});
-		pendingMessageWork.add(tracked);
-	}
-	return Promise.resolve();
+	const settled = settleExtensions(event);
+	if (event.getPromises().length === 0) return settled;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timedOut = new Promise<void>((resolve) => {
+		timer = setTimeout(() => {
+			getLogger(["shovel", "platform"]).warn(
+				"websocketopen for connection {id} has not settled after {timeout}ms; " +
+					"delivering its messages without waiting further",
+				{id: connection.id, timeout: WEBSOCKET_OPEN_TIMEOUT},
+			);
+			resolve();
+		}, WEBSOCKET_OPEN_TIMEOUT);
+	});
+	return Promise.race([settled, timedOut]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Dispatch a `websocketmessage` event on the registration. Called by platform
+ * adapters when a frame arrives on an accepted connection.
+ */
 export function dispatchWebSocketMessage(
 	registration: ShovelServiceWorkerRegistration,
 	connection: ShovelWebSocketConnection,
@@ -2104,14 +2252,9 @@ export function dispatchWebSocketMessage(
 	// Track (but do NOT await) the handler's extension promises: awaiting them
 	// inside the per-connection ordered chain would let one slow background
 	// task head-of-line block every later frame. Synchronous handler execution
-	// already preserves frame order; this side set lets shutdown drain the
+	// already preserves frame order; tracking lets shutdown drain the
 	// background work so an `await db.insert(...)` isn't truncated at exit.
-	for (const promise of event.getPromises()) {
-		const tracked = Promise.resolve(promise).finally(() => {
-			pendingMessageWork.delete(tracked);
-		});
-		pendingMessageWork.add(tracked);
-	}
+	void settleExtensions(event);
 	return Promise.resolve();
 }
 
@@ -2781,9 +2924,9 @@ export class ServiceWorkerGlobals {
 		} else {
 			// Other events (e.g., "message" for worker threads) go to native
 			const original = this.#originals
-				.addEventListener as typeof addEventListener;
+				.addEventListener as EventTarget["addEventListener"];
 			if (original) {
-				original.call(globalThis, type as any, listener, options);
+				original.call(globalThis, type, listener, options);
 			}
 		}
 	}
@@ -3279,6 +3422,15 @@ export function startWorkerMessageLoop(
 	const wsConnections = new Map<string, ShovelWebSocketConnection>();
 
 	/**
+	 * Connections whose socket the supervisor has reported live (ws:open).
+	 * A connection that is accepted but never opens (the client went away
+	 * during the handshake, the request timed out, the handshake failed) is
+	 * dropped on its ws:close without dispatching any event, as in direct
+	 * mode.
+	 */
+	const wsOpened = new Set<string>();
+
+	/**
 	 * Per-connection ordered dispatch queues to serialize message delivery.
 	 */
 	const wsDispatchChains = new Map<string, Promise<void>>();
@@ -3330,12 +3482,8 @@ export function startWorkerMessageLoop(
 					connectionID: upgradeConn.id,
 					setCookieHeaders,
 				});
-				// Frames sent from websocketopen follow ws:upgrade on the same
-				// port, and the supervisor holds them until the socket is live.
-				// If the handshake fails, its ws:close dispatches websocketclose.
-				enqueueWsDispatch(upgradeConn.id, () =>
-					dispatchWebSocketOpen(registration, upgradeConn),
-				);
+				// websocketopen waits for the supervisor's ws:open, sent once
+				// the socket is live (see handleMessage below).
 				return;
 			}
 
@@ -3363,16 +3511,35 @@ export function startWorkerMessageLoop(
 			// Transfer the ArrayBuffer (zero-copy)
 			sendMessage(responseMsg, [body]);
 		} catch (error) {
-			messageLogger.error(`[Worker-${workerId}] Request failed: {error}`, {
-				error,
-			});
-			const errorMsg: WorkerErrorMessage = {
-				type: "error",
-				error: error instanceof Error ? error.message : String(error),
-				stack: error instanceof Error ? error.stack : undefined,
-				requestID: message.requestID,
-			};
-			sendMessage(errorMsg);
+			// Answer the way direct mode does: an HTTPError keeps its status
+			// (a 401 from a rejected upgrade stays a 401), anything else is a
+			// 500, and errorToResponse logs it.
+			try {
+				const response = errorToResponse(error);
+				const body = await response.arrayBuffer();
+				const responseMsg: WorkerResponseMessage = {
+					type: "response",
+					response: {
+						status: response.status,
+						statusText: response.statusText,
+						headers: [...response.headers],
+						body,
+					},
+					requestID: message.requestID,
+				};
+				sendMessage(responseMsg, [body]);
+			} catch (sendError) {
+				messageLogger.error(`[Worker-${workerId}] Request failed: {error}`, {
+					error: sendError,
+				});
+				const errorMsg: WorkerErrorMessage = {
+					type: "error",
+					error: error instanceof Error ? error.message : String(error),
+					stack: error instanceof Error ? error.stack : undefined,
+					requestID: message.requestID,
+				};
+				sendMessage(errorMsg);
+			}
 		}
 	}
 
@@ -3424,9 +3591,20 @@ export function startWorkerMessageLoop(
 
 		// Handle inbound WebSocket frame arriving from the supervisor's
 		// physical socket. Dispatch through this worker's Shovel runtime.
+		// The supervisor's socket for an accepted connection is live: the
+		// connection's first event. It arrives before any ws:message for it.
+		if (message?.type === "ws:open") {
+			const id = message.connectionID as string;
+			const conn = wsConnections.get(id);
+			if (!conn || wsOpened.has(id)) return;
+			wsOpened.add(id);
+			enqueueWsDispatch(id, () => dispatchWebSocketOpen(registration, conn));
+			return;
+		}
+
 		if (message?.type === "ws:message") {
 			const conn = wsConnections.get(message.connectionID);
-			if (!conn) return;
+			if (!conn || !wsOpened.has(message.connectionID)) return;
 			enqueueWsDispatch(message.connectionID, () =>
 				dispatchWebSocketMessage(registration, conn, message.data),
 			);
@@ -3440,6 +3618,13 @@ export function startWorkerMessageLoop(
 			const id = message.connectionID as string;
 			const conn = wsConnections.get(id);
 			if (!conn) return;
+			if (!wsOpened.has(id)) {
+				// The socket never opened, so no event was dispatched for it
+				// and none is now.
+				wsConnections.delete(id);
+				conn._releaseSubscriptions();
+				return;
+			}
 			enqueueWsDispatch(id, async () => {
 				try {
 					await dispatchWebSocketClose(
@@ -3451,6 +3636,7 @@ export function startWorkerMessageLoop(
 					);
 				} finally {
 					wsConnections.delete(id);
+					wsOpened.delete(id);
 					wsDispatchChains.delete(id);
 				}
 			});
@@ -3467,12 +3653,21 @@ export function startWorkerMessageLoop(
 					// enqueued, and a websocketclose handler writing to a
 					// database must complete before closeAll() pulls the
 					// connection out from under it.
+					// Bounded: the supervisor stops waiting for shutdown-complete
+					// after 5s anyway.
 					if (wsDispatchChains.size > 0) {
-						await Promise.allSettled([...wsDispatchChains.values()]);
+						let timer: ReturnType<typeof setTimeout> | undefined;
+						await Promise.race([
+							Promise.allSettled([...wsDispatchChains.values()]),
+							new Promise((resolve) => {
+								timer = setTimeout(resolve, 2000);
+							}),
+						]);
+						clearTimeout(timer);
 					}
-					// Also drain async websocketmessage handler work (db writes,
-					// etc.) that resolves after the dispatch chain settles.
-					await drainWebSocketMessageWork();
+					// Also drain async websocket handler work (db writes, etc.)
+					// that resolves after the dispatch chain settles.
+					await drainWebSocketMessageWork(2000);
 					// Close all databases
 					if (databases) {
 						await databases.closeAll();

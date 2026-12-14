@@ -24,6 +24,7 @@ import {
 	runLifecycle,
 	dispatchFetchEvent,
 	errorToResponse,
+	isWebSocketUpgradeRequest,
 	setBroadcastChannelBackend,
 	kGetConnectionState,
 	kGetUpgradeResult,
@@ -159,7 +160,11 @@ export function createFetchHandler(
 	): Promise<Response> => {
 		// Run lifecycle once on first request
 		if (!lifecyclePromise) {
-			lifecyclePromise = runLifecycle(registration, "activate");
+			// The WebSocket DO activates the same registration when it shares
+			// this module scope (Miniflare), and it may get there first
+			lifecyclePromise = registration.ready
+				? Promise.resolve()
+				: runLifecycle(registration, "activate");
 		}
 		await lifecyclePromise;
 
@@ -193,12 +198,7 @@ export function createFetchHandler(
 		// (Cloudflare's socket-holder) is touched only after a real upgrade.
 		// This is the same contract Node/Bun already honor, and it closes the
 		// billing-DoS where an Upgrade header on any route spun up the DO.
-		const upgradeHeader = request.headers.get("upgrade")?.toLowerCase() ?? "";
-		const isUpgradeCapable =
-			request.method === "GET" &&
-			upgradeHeader.split(",").some((token) => token.trim() === "websocket");
-
-		if (!isUpgradeCapable) {
+		if (!isWebSocketUpgradeRequest(request)) {
 			// No upgrade machinery armed — the common case, unchanged.
 			const event = new CloudflareFetchEvent(request, {
 				env: envRecord,
@@ -256,21 +256,27 @@ export function createFetchHandler(
 			// externally reachable), then (2) forward the ORIGINAL upgrade
 			// request so workerd threads the real socket. The DO matches them by
 			// connection id.
-			await (
-				stub as unknown as {
-					prepareUpgrade(state: {
-						id: string;
-						url: string;
-						data: unknown;
-						setCookies: string[];
-					}): Promise<void>;
-				}
-			).prepareUpgrade({
-				id: state.id,
-				url: state.url,
-				data: state.data,
-				setCookies,
-			});
+			try {
+				await (
+					stub as unknown as {
+						prepareUpgrade(state: {
+							id: string;
+							url: string;
+							data: unknown;
+							setCookies: string[];
+						}): Promise<void>;
+					}
+				).prepareUpgrade({
+					id: state.id,
+					url: state.url,
+					data: state.data,
+					setCookies,
+				});
+			} catch (err) {
+				// The DO is unreachable, or the state couldn't be sent: fail the
+				// upgrade with a response rather than an uncaught exception
+				return errorToResponse(err);
+			}
 
 			const forwardHeaders = new Headers(request.headers);
 			forwardHeaders.set("x-shovel-conn-id", state.id);

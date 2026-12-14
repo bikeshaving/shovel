@@ -124,8 +124,87 @@ test("cloudflare websocket - upgrade, subscribe, echo, and close", async () => {
 		const fallback = await fetch(new URL("/no-upgrade", baseURL));
 		expect(fallback.status).toBe(200);
 		expect(await fallback.text()).toBe("HTTP fallback");
+
+		// State that can't fit in the hibernation attachment closes the
+		// connection with 1011 instead of being lost when the DO hibernates.
+		// A watcher socket hears the close codes the server's websocketclose
+		// saw. (Miniflare's client side never reports the close of a socket
+		// closed outside its own event, though the close frames are exchanged,
+		// so those are checked on the server side only.)
+		const watcher = await openSocket(baseURL, "?name=watcher");
+		await nextMessage(watcher.ws);
+		const serverClose = async (name) => {
+			const deadline = Date.now() + 5000;
+			while (Date.now() < deadline) {
+				for (const message of watcher.messages) {
+					const parsed = JSON.parse(message);
+					if (parsed.closed === name) return parsed.code;
+				}
+				await new Promise((r) => setTimeout(r, 25));
+			}
+			throw new Error(`no close seen for ${name}`);
+		};
+
+		// Subscriptions that outgrow it in the connection's own handler...
+		const grower = await openSocket(baseURL, "?name=grower");
+		await nextMessage(grower.ws);
+		grower.ws.send("grow");
+		expect((await grower.closed).code).toBe(1011);
+		expect(await serverClose("grower")).toBe(1011);
+
+		// ...ones made from another connection's handler...
+		const target = await openSocket(baseURL, "?name=target");
+		await nextMessage(target.ws);
+		const other = await openSocket(baseURL, "?name=other");
+		await nextMessage(other.ws);
+		const grew = nextMessage(other.ws);
+		other.ws.send("grow-other target");
+		expect(await grew).toBe("grew target");
+		expect(await serverClose("target")).toBe(1011);
+		// The connection that made the change is unaffected
+		const otherEcho = nextMessage(other.ws);
+		other.ws.send("still");
+		expect(await otherEcho).toBe("echo: still from other");
+
+		// ...and data too large at accept, refused before any event
+		const tooBig = await openSocket(baseURL, "?name=big&big=1");
+		await new Promise((r) => setTimeout(r, 200));
+		expect(tooBig.messages).toEqual([]);
+		for (const ws of [watcher.ws, other.ws, tooBig.ws]) ws.close(1000);
 	} finally {
 		if (mf) await mf.dispose();
 		await fixture.cleanup();
 	}
 }, 30000);
+
+/** Open a socket to /ws, recording every message it receives and its close. */
+async function openSocket(baseURL, search) {
+	const url = new URL("/ws" + search, baseURL);
+	url.protocol = url.protocol.replace("http", "ws");
+	const ws = new WebSocket(url.href);
+	const messages = [];
+	ws.addEventListener("message", (e) => messages.push(e.data));
+	const closed = new Promise((resolve, reject) => {
+		ws.addEventListener(
+			"close",
+			(e) => resolve({code: e.code, reason: e.reason}),
+			{once: true},
+		);
+		setTimeout(() => reject(new Error("close timeout")), 10000);
+	});
+	// Not every socket is expected to close during the test
+	closed.catch(() => {});
+	await new Promise((resolve, reject) => {
+		ws.addEventListener("open", resolve, {once: true});
+		ws.addEventListener("error", reject, {once: true});
+		setTimeout(() => reject(new Error("WebSocket open timeout")), 5000);
+	});
+	return {ws, messages, closed};
+}
+
+function nextMessage(ws) {
+	return new Promise((resolve, reject) => {
+		ws.addEventListener("message", (e) => resolve(e.data), {once: true});
+		setTimeout(() => reject(new Error("message timeout")), 5000);
+	});
+}
