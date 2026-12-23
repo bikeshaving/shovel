@@ -59,7 +59,7 @@ describe("platform export compatibility", () => {
 	);
 
 	// Platform packages that have a runtime.js importing from @b9g/platform/runtime
-	const platformPackages = ["platform-cloudflare"];
+	const platformPackages = ["platform-cloudflare", "platform-web"];
 
 	it("@b9g/platform/runtime dist exists", () => {
 		expect(existsSync(baseRuntimePath)).toBe(true);
