@@ -22,10 +22,11 @@
   "scripts": {
     "build": "bun run --filter './packages/*' build && libuild build --save",
     "test": "bun test packages/*/test test",
-    "test:e2e": "bun test --timeout 30000 ./packages/router/test/e2e/connect.e2e.ts ./packages/platform-web/test/e2e/service-worker.e2e.ts",
+    "test:e2e": "bun test --timeout 30000 ./packages/router/test/e2e/connect.e2e.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint --ext .js,.jsx,.ts,.tsx .",
     "lint:fix": "eslint --ext .js,.jsx,.ts,.tsx . --fix",
+    "test:e2e:web": "bun test --timeout 30000 ./packages/platform-web/test/e2e/service-worker.e2e.ts",
     "prepare": "bash scripts/setup-wpt.sh",
     "prepublishOnly": "echo 'ERROR: Cannot publish from root directory. Use libuild publish instead.' && exit 1"
   },

@@ -155,3 +155,6 @@ jobs:
 
       - name: End-to-end tests
         run: bun run test:e2e
+
+      - name: End-to-end tests (platform-web)
+        run: bun run test:e2e:web
