@@ -1,7 +1,7 @@
 /**
  * End-to-end tests of an app built for the web platform, in real browsers.
  *
- * Run with `bun run test:e2e`. It needs Playwright's Chromium:
+ * Run with `bun run test:e2e:web`. It needs Playwright's Chromium:
  * `bunx playwright install chromium`. They also pass in Playwright's WebKit on
  * macOS, with `E2E_BROWSERS=chromium,webkit`. That is not the default because
  * its Linux build, which CI would use, has not been tried, and neither has
