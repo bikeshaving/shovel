@@ -6,11 +6,18 @@
  * reads). Like npm editing only "dependencies", we fill in missing keys and
  * never rewrite ones the user set — an existing value, even one we disagree
  * with, is an explicit choice and gets a notice instead of an edit.
+ *
+ * Edits are text insertions, so comments and formatting survive. Every edit is
+ * checked by parsing the file before and after: unless the result differs by
+ * exactly the intended additions, nothing is written.
  */
 
 import * as FS from "fs";
-import {join, relative} from "path";
+import {dirname, join, relative, resolve} from "path";
+import {isDeepStrictEqual} from "util";
 import {getLogger} from "@logtape/logtape";
+import * as JSONC from "jsonc-parser";
+import * as TOML from "smol-toml";
 
 const logger = getLogger(["shovel", "build"]);
 
@@ -29,6 +36,11 @@ export interface WranglerDesired {
 		binding: string;
 		/** Set when a directory is served over the ASSETS binding */
 		htmlHandling: "none" | null;
+		/**
+		 * False when the build has no static assets and the user configured no
+		 * directory over ASSETS. A config without assets is then complete.
+		 */
+		required: boolean;
 	};
 }
 
@@ -45,6 +57,8 @@ export interface WranglerSyncResult {
 	created: boolean;
 	/** True when `save` was set and the file was written */
 	wrote: boolean;
+	/** Why the additions can't be written, or null when they can */
+	blocked: string | null;
 	actions: WranglerAction[];
 	/** The full contents that were (or would be) written; null if no changes */
 	contents: string | null;
@@ -96,16 +110,22 @@ export function usesAssetsDirectory(
 	return false;
 }
 
+/**
+ * @param configDir - Directory of the wrangler config; wrangler resolves the
+ * paths in the file against it.
+ */
 export function computeDesired({
-	projectRoot,
+	configDir,
 	outDir,
 	assetsDirectory,
+	assetsRequired = true,
 }: {
-	projectRoot: string;
+	configDir: string;
 	outDir: string;
 	assetsDirectory: boolean;
+	assetsRequired?: boolean;
 }): WranglerDesired {
-	const rel = (p: string) => relative(projectRoot, p).split("\\").join("/");
+	const rel = (p: string) => relative(configDir, p).split("\\").join("/");
 	return {
 		main: rel(join(outDir, "server", "worker.js")),
 		compatibilityDate: "2024-09-23",
@@ -114,327 +134,463 @@ export function computeDesired({
 			directory: rel(join(outDir, "public")) + "/",
 			binding: "ASSETS",
 			htmlHandling: assetsDirectory ? "none" : null,
+			required: assetsRequired,
 		},
 	};
 }
 
 // ============================================================================
-// TOML (append-only editing)
+// PLAN (what's missing, independent of file format)
 // ============================================================================
 
-interface TomlLayout {
-	/** Keys defined at the top level (before any [table]) */
-	topLevelKeys: Set<string>;
-	/** Line index of the first table header, or lines.length */
-	firstTableLine: number;
-	/** Keys inside [assets], or null if the table doesn't exist */
-	assetsKeys: Set<string> | null;
-	/** Line index just past the last line of [assets] */
-	assetsEnd: number;
-	/** True for `assets = {...}` inline tables or [[assets]] arrays we won't touch */
-	assetsUnsupported: boolean;
+type ConfigFormat = "toml" | "json";
+type ConfigObject = Record<string, unknown>;
+type SettingValue = string | string[] | Record<string, string>;
+
+/** A missing setting: a top-level key, or a key of an existing assets table */
+interface Addition {
+	table: "assets" | null;
+	key: string;
+	value: SettingValue;
 }
 
-function scanToml(lines: string[]): TomlLayout {
-	const layout: TomlLayout = {
-		topLevelKeys: new Set(),
-		firstTableLine: lines.length,
-		assetsKeys: null,
-		assetsEnd: lines.length,
-		assetsUnsupported: false,
+function isTable(value: unknown): value is ConfigObject {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		!Array.isArray(value) &&
+		!(value instanceof Date)
+	);
+}
+
+function assetsSettings(desired: WranglerDesired): Record<string, string> {
+	const {directory, binding, htmlHandling} = desired.assets;
+	return {
+		directory,
+		binding,
+		...(htmlHandling ? {html_handling: htmlHandling} : {}),
+	};
+}
+
+/** Strings and string arrays are written the same way in TOML and JSON. */
+function formatEntries(
+	table: Record<string, string>,
+	separator: string,
+): string[] {
+	return Object.entries(table).map(
+		([key, value]) => `${key}${separator}${JSON.stringify(value)}`,
+	);
+}
+
+function describe(addition: Addition, format: ConfigFormat): string {
+	const {table, key, value} = addition;
+	if (format === "json") {
+		return `${table ? `${table}.` : ""}${key}: ${JSON.stringify(value)}`;
+	}
+	if (isTable(value)) {
+		return `[${key}] ${formatEntries(value as Record<string, string>, " = ").join(", ")}`;
+	}
+	return `${table ? `[${table}] ` : ""}${key} = ${JSON.stringify(value)}`;
+}
+
+function planAdditions(
+	config: ConfigObject,
+	desired: WranglerDesired,
+): {additions: Addition[]; notices: string[]} {
+	const additions: Addition[] = [];
+	const notices: string[] = [];
+	const assets = assetsSettings(desired);
+	const assetsText = formatEntries(assets, " = ").join(", ");
+
+	// Wrangler rejects main and assets in a Pages config, and Pages provides
+	// the ASSETS binding itself.
+	const isPages = config.pages_build_output_dir !== undefined;
+
+	if (config.main === undefined && !isPages) {
+		additions.push({table: null, key: "main", value: desired.main});
+	}
+	if (config.compatibility_date === undefined) {
+		additions.push({
+			table: null,
+			key: "compatibility_date",
+			value: desired.compatibilityDate,
+		});
+	}
+	if (config.compatibility_flags === undefined) {
+		additions.push({
+			table: null,
+			key: "compatibility_flags",
+			value: desired.compatibilityFlags,
+		});
+	} else {
+		const flags = Array.isArray(config.compatibility_flags)
+			? config.compatibility_flags
+			: [];
+		for (const flag of desired.compatibilityFlags) {
+			if (!flags.includes(flag) && !flags.includes(`${flag}_v2`)) {
+				notices.push(`compatibility_flags should include "${flag}"`);
+			}
+		}
+	}
+
+	if (isPages) {
+		return {additions, notices};
+	}
+
+	if (config.assets === undefined) {
+		if (config.site !== undefined) {
+			// Wrangler refuses a config with both.
+			if (desired.assets.required) {
+				notices.push(
+					"site (Workers Sites) can't be combined with assets, which this " +
+						`build needs; replace it with an assets table: ${assetsText}`,
+				);
+			}
+		} else if (desired.assets.required) {
+			additions.push({table: null, key: "assets", value: assets});
+		}
+	} else if (isTable(config.assets)) {
+		for (const [key, value] of Object.entries(assets)) {
+			if (config.assets[key] === undefined) {
+				additions.push({table: "assets", key, value});
+			}
+		}
+		if (
+			desired.assets.htmlHandling &&
+			config.assets.html_handling !== undefined &&
+			config.assets.html_handling !== desired.assets.htmlHandling
+		) {
+			notices.push(
+				'assets.html_handling is set to something other than "none"; ' +
+					"directory reads of .html files over ASSETS are unreliable " +
+					"without it",
+			);
+		}
+	} else {
+		notices.push(`assets is not a table; this build needs ${assetsText}`);
+	}
+
+	return {additions, notices};
+}
+
+/**
+ * Whether `contents` means exactly what `original` does plus `additions`.
+ */
+function matchesAdditions(
+	original: string,
+	contents: string,
+	additions: Addition[],
+	parse: (raw: string) => ConfigObject,
+): boolean {
+	const expected = parse(original);
+	// Parsers differ in the prototype they give tables, and the comparison is
+	// strict about it.
+	const createTable = (entries: object) =>
+		Object.assign(Object.create(Object.getPrototypeOf(expected)), entries);
+	for (const {table, key, value} of additions) {
+		const target = table ? (expected[table] as ConfigObject) : expected;
+		target[key] = isTable(value) ? createTable(value) : value;
+	}
+
+	try {
+		return isDeepStrictEqual(parse(contents), expected);
+	} catch (_err) {
+		// The edit broke the syntax.
+		return false;
+	}
+}
+
+function detectEOL(raw: string): string {
+	return raw.includes("\r\n") ? "\r\n" : "\n";
+}
+
+// ============================================================================
+// TOML
+// ============================================================================
+
+/**
+ * Insert lines at the last position `accepts` approves of. Trying positions
+ * against the real parser finds the end of a table without having to recognise
+ * headers, dotted keys or multi-line strings in the text. With `blankAfter`,
+ * a blank line keeps the insertion apart from text that would follow directly.
+ */
+function insertLines(
+	raw: string,
+	additions: string[],
+	accepts: (contents: string) => boolean,
+	{blankAfter = false} = {},
+): string | null {
+	const eol = detectEOL(raw);
+	const lines = raw.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+
+	const insertAt = (index: number) => {
+		let before = lines.slice(0, index).join("");
+		if (before !== "" && !before.endsWith("\n")) {
+			before += eol;
+		}
+		const crowded = blankAfter && (lines[index] ?? "").trim() !== "";
+		return (
+			before +
+			additions.map((line) => line + eol).join("") +
+			(crowded ? eol : "") +
+			lines.slice(index).join("")
+		);
 	};
 
-	let section: string | null = "";
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i];
-		const header = /^\s*\[\[?\s*([A-Za-z0-9_."'-]+)\s*\]?\]/.exec(line);
-		if (header) {
-			if (layout.firstTableLine === lines.length) {
-				layout.firstTableLine = i;
-			}
-			if (section === "assets") {
-				layout.assetsEnd = i;
-			}
-			section = header[1];
-			if (section === "assets") {
-				if (line.trimStart().startsWith("[[")) {
-					layout.assetsUnsupported = true;
-				}
-				layout.assetsKeys ??= new Set();
-				layout.assetsEnd = lines.length;
-			}
+	for (let index = lines.length; index >= 0; index--) {
+		const contents = insertAt(index);
+		if (!accepts(contents)) {
 			continue;
 		}
 
-		const kv = /^\s*([A-Za-z0-9_-]+)\s*=/.exec(line);
-		if (kv) {
-			if (section === "") {
-				layout.topLevelKeys.add(kv[1]);
-				if (kv[1] === "assets") {
-					layout.assetsUnsupported = true;
-				}
-			} else if (section === "assets") {
-				layout.assetsKeys?.add(kv[1]);
+		// Prefer to follow the previous key directly: step back over the
+		// comment that introduces the next table, and the blank lines before it.
+		let preferred = index;
+		if (index < lines.length) {
+			while (preferred > 0 && /^\s*#/.test(lines[preferred - 1])) {
+				preferred--;
 			}
 		}
+		while (preferred > 0 && lines[preferred - 1].trim() === "") {
+			preferred--;
+		}
+		const tidy = insertAt(preferred);
+		return accepts(tidy) ? tidy : contents;
 	}
 
-	return layout;
+	return null;
 }
 
-function patchToml(
-	raw: string,
-	desired: WranglerDesired,
-): {contents: string | null; actions: WranglerAction[]} {
-	const actions: WranglerAction[] = [];
-	const lines = raw.split("\n");
-	const layout = scanToml(lines);
+function editToml(raw: string, additions: Addition[]): string | null {
+	const eol = detectEOL(raw);
+	const topLevel = additions.filter((a) => !a.table && !isTable(a.value));
+	const tables = additions.filter((a) => !a.table && isTable(a.value));
+	const nested = additions.filter((a) => a.table);
+	let contents: string | null = raw;
 
-	if (layout.assetsUnsupported) {
-		actions.push({
-			kind: "notice",
-			description:
-				"assets is configured in a form shovel doesn't edit " +
-				"(inline table or [[assets]]) — apply the settings manually",
-		});
-		return {contents: null, actions};
-	}
-
-	// Top-level keys must appear before the first table header.
-	const topAdditions: string[] = [];
-	if (!layout.topLevelKeys.has("main")) {
-		topAdditions.push(`main = "${desired.main}"`);
-		actions.push({kind: "add", description: `main = "${desired.main}"`});
-	}
-	if (!layout.topLevelKeys.has("compatibility_date")) {
-		topAdditions.push(`compatibility_date = "${desired.compatibilityDate}"`);
-		actions.push({
-			kind: "add",
-			description: `compatibility_date = "${desired.compatibilityDate}"`,
-		});
-	}
-	if (!layout.topLevelKeys.has("compatibility_flags")) {
-		const flags = desired.compatibilityFlags
-			.map((f) => JSON.stringify(f))
-			.join(", ");
-		topAdditions.push(`compatibility_flags = [${flags}]`);
-		actions.push({
-			kind: "add",
-			description: `compatibility_flags = [${flags}]`,
-		});
-	} else {
-		for (const flag of desired.compatibilityFlags) {
-			// Arrays may span lines; a whole-file check is the honest test we
-			// can do without a TOML parser, and a false positive only skips a
-			// notice.
-			if (!raw.includes(flag)) {
-				actions.push({
-					kind: "notice",
-					description: `compatibility_flags should include "${flag}"`,
-				});
-			}
+	if (topLevel.length > 0) {
+		contents = insertLines(
+			raw,
+			topLevel.map((a) => describe(a, "toml")),
+			(edited) => matchesAdditions(raw, edited, topLevel, TOML.parse),
+			{blankAfter: true},
+		);
+		if (contents === null) {
+			return null;
 		}
 	}
 
-	const assetsAdditions: string[] = [];
-	const wantAssets: Array<[string, string]> = [
-		["directory", `"${desired.assets.directory}"`],
-		["binding", `"${desired.assets.binding}"`],
-	];
-	if (desired.assets.htmlHandling) {
-		wantAssets.push(["html_handling", `"${desired.assets.htmlHandling}"`]);
-	}
-	for (const [key, value] of wantAssets) {
-		if (!layout.assetsKeys?.has(key)) {
-			assetsAdditions.push(`${key} = ${value}`);
-			actions.push({kind: "add", description: `[assets] ${key} = ${value}`});
+	if (nested.length > 0) {
+		const before = contents;
+		const accepts = (edited: string) =>
+			matchesAdditions(before, edited, nested, TOML.parse);
+		const plain = nested.map((a) => `${a.key} = ${JSON.stringify(a.value)}`);
+		// In the [assets] table, or as `assets.key` where the file has only
+		// dotted keys. Neither fits an inline table, which can't be extended.
+		contents =
+			insertLines(before, plain, accepts) ??
+			insertLines(
+				before,
+				plain.map((line, i) => `${nested[i].table}.${line}`),
+				accepts,
+			);
+		if (contents === null) {
+			return null;
 		}
 	}
-	if (
-		desired.assets.htmlHandling &&
-		layout.assetsKeys?.has("html_handling") &&
-		!/html_handling\s*=\s*"none"/.test(raw)
-	) {
-		actions.push({
-			kind: "notice",
-			description:
-				'html_handling is set to something other than "none"; directory ' +
-				"reads of .html files over ASSETS are unreliable without it",
-		});
-	}
 
-	if (topAdditions.length === 0 && assetsAdditions.length === 0) {
-		return {contents: null, actions};
-	}
-
-	const out = [...lines];
-	// Splice deepest-first so earlier indices stay valid.
-	if (assetsAdditions.length > 0) {
-		if (layout.assetsKeys === null) {
-			const block = ["", "[assets]", ...assetsAdditions];
-			// Append at end of file.
-			while (out.length > 0 && out[out.length - 1].trim() === "") {
-				out.pop();
-			}
-			out.push(...block, "");
-		} else {
-			let insertAt = layout.assetsEnd;
-			while (insertAt > 0 && out[insertAt - 1].trim() === "") {
-				insertAt--;
-			}
-			out.splice(insertAt, 0, ...assetsAdditions);
+	for (const {key, value} of tables) {
+		if (contents !== "" && !contents.endsWith("\n")) {
+			contents += eol;
 		}
-	}
-	if (topAdditions.length > 0) {
-		out.splice(layout.firstTableLine, 0, ...topAdditions);
+		if (contents !== "" && !/\n\r?\n$/.test(contents)) {
+			contents += eol;
+		}
+		contents += [
+			`[${key}]`,
+			...formatEntries(value as Record<string, string>, " = "),
+			"",
+		].join(eol);
 	}
 
-	return {contents: out.join("\n"), actions};
+	return contents;
 }
 
 export function scaffoldToml(desired: WranglerDesired, name: string): string {
-	const flags = desired.compatibilityFlags
-		.map((f) => JSON.stringify(f))
-		.join(", ");
-	const lines = [
-		`name = "${name}"`,
-		`main = "${desired.main}"`,
-		`compatibility_date = "${desired.compatibilityDate}"`,
-		`compatibility_flags = [${flags}]`,
+	return [
+		`name = ${JSON.stringify(name)}`,
+		`main = ${JSON.stringify(desired.main)}`,
+		`compatibility_date = ${JSON.stringify(desired.compatibilityDate)}`,
+		`compatibility_flags = ${JSON.stringify(desired.compatibilityFlags)}`,
 		"",
 		"[assets]",
-		`directory = "${desired.assets.directory}"`,
-		`binding = "${desired.assets.binding}"`,
-	];
-	if (desired.assets.htmlHandling) {
-		lines.push(`html_handling = "${desired.assets.htmlHandling}"`);
-	}
-	lines.push("");
-	return lines.join("\n");
+		...formatEntries(assetsSettings(desired), " = "),
+		"",
+	].join("\n");
 }
 
 // ============================================================================
 // JSON / JSONC
 // ============================================================================
 
-function hasJsoncSyntax(raw: string): boolean {
-	// Strings could contain these sequences, but a false positive only
-	// downgrades an edit to a printed suggestion.
-	return raw.includes("//") || raw.includes("/*") || /,\s*[}\]]/.test(raw);
+// Wrangler reads wrangler.json and wrangler.jsonc with the same parser, so
+// comments and trailing commas are fine in both.
+const JSONC_OPTIONS: JSONC.ParseOptions = {allowTrailingComma: true};
+
+function parseJsonc(raw: string): ConfigObject {
+	const errors: JSONC.ParseError[] = [];
+	const config = JSONC.parse(raw, errors, JSONC_OPTIONS);
+	if (errors.length > 0) {
+		const {error, offset} = errors[0];
+		const line = raw.slice(0, offset).split("\n").length;
+		throw new Error(`${JSONC.printParseErrorCode(error)} at line ${line}`);
+	}
+	if (!isTable(config)) {
+		throw new Error("the top level is not an object");
+	}
+	return config;
 }
 
-function patchJson(
+/** The whitespace that starts the line containing `offset`. */
+function indentAt(raw: string, offset: number): string {
+	const lineStart = raw.lastIndexOf("\n", offset - 1) + 1;
+	return /^[ \t]*/.exec(raw.slice(lineStart, offset))![0];
+}
+
+/**
+ * Add properties to the end of an object. jsonc-parser's own modify() puts
+ * them before a comment that trails the last property, which hands the comment
+ * to the new property.
+ */
+function insertProperties(
 	raw: string,
-	desired: WranglerDesired,
-): {contents: string | null; actions: WranglerAction[]} {
-	const actions: WranglerAction[] = [];
+	object: JSONC.Node,
+	additions: Addition[],
+	indentUnit: string,
+): string {
+	const eol = detectEOL(raw);
+	const print = ({key, value}: Addition, indent: string | null) => {
+		const text =
+			indent !== null && isTable(value)
+				? JSON.stringify(value, null, indentUnit).replace(/\n/g, eol + indent)
+				: JSON.stringify(value);
+		return `${JSON.stringify(key)}: ${text}`;
+	};
 
-	let parsed: Record<string, unknown>;
-	try {
-		parsed = JSON.parse(raw);
-	} catch (error) {
-		logger.debug("wrangler config parse failed", {error});
-		actions.push({
-			kind: "notice",
-			description: "config file could not be parsed — fix it manually",
-		});
-		return {contents: null, actions};
-	}
-
-	let changed = false;
-	if (parsed.main === undefined) {
-		parsed.main = desired.main;
-		actions.push({kind: "add", description: `main: "${desired.main}"`});
-		changed = true;
-	}
-	if (parsed.compatibility_date === undefined) {
-		parsed.compatibility_date = desired.compatibilityDate;
-		actions.push({
-			kind: "add",
-			description: `compatibility_date: "${desired.compatibilityDate}"`,
-		});
-		changed = true;
-	}
-	if (parsed.compatibility_flags === undefined) {
-		parsed.compatibility_flags = [...desired.compatibilityFlags];
-		actions.push({
-			kind: "add",
-			description: `compatibility_flags: ${JSON.stringify(desired.compatibilityFlags)}`,
-		});
-		changed = true;
-	} else if (Array.isArray(parsed.compatibility_flags)) {
-		for (const flag of desired.compatibilityFlags) {
-			if (!parsed.compatibility_flags.includes(flag)) {
-				actions.push({
-					kind: "notice",
-					description: `compatibility_flags should include "${flag}"`,
-				});
-			}
-		}
+	const last = object.children?.at(-1);
+	if (!last) {
+		const close = object.offset + object.length - 1;
+		const outer = indentAt(raw, object.offset);
+		const indent = outer + indentUnit;
+		return (
+			raw.slice(0, close).trimEnd() +
+			additions.map((a) => eol + indent + print(a, indent)).join(",") +
+			eol +
+			outer +
+			raw.slice(close)
+		);
 	}
 
-	const assets =
-		typeof parsed.assets === "object" && parsed.assets !== null
-			? (parsed.assets as Record<string, unknown>)
-			: undefined;
-	if (assets === undefined) {
-		const block: Record<string, unknown> = {
-			directory: desired.assets.directory,
-			binding: desired.assets.binding,
-		};
-		if (desired.assets.htmlHandling) {
-			block.html_handling = desired.assets.htmlHandling;
-		}
-		parsed.assets = block;
-		actions.push({
-			kind: "add",
-			description: `assets: ${JSON.stringify(block)}`,
-		});
-		changed = true;
-	} else {
-		const want: Array<[string, string]> = [
-			["directory", desired.assets.directory],
-			["binding", desired.assets.binding],
-		];
-		if (desired.assets.htmlHandling) {
-			want.push(["html_handling", desired.assets.htmlHandling]);
-		}
-		for (const [key, value] of want) {
-			if (assets[key] === undefined) {
-				assets[key] = value;
-				actions.push({
-					kind: "add",
-					description: `assets.${key}: "${value}"`,
-				});
-				changed = true;
-			}
-		}
-		if (
-			desired.assets.htmlHandling &&
-			assets.html_handling !== undefined &&
-			assets.html_handling !== "none"
+	// Find where the last property ends, with its comma and trailing comments.
+	const lastEnd = last.offset + last.length;
+	const scanner = JSONC.createScanner(raw);
+	scanner.setPosition(lastEnd);
+	let position = lastEnd;
+	let hasComma = false;
+	let sameLine = true;
+	let afterLineComment = false;
+	for (;;) {
+		const token = scanner.scan();
+		const end = scanner.getTokenOffset() + scanner.getTokenLength();
+		if (token === JSONC.SyntaxKind.CommaToken) {
+			hasComma = true;
+			sameLine = true;
+			afterLineComment = false;
+			position = end;
+		} else if (token === JSONC.SyntaxKind.LineBreakTrivia) {
+			sameLine = false;
+		} else if (
+			token === JSONC.SyntaxKind.LineCommentTrivia ||
+			token === JSONC.SyntaxKind.BlockCommentTrivia
 		) {
-			actions.push({
-				kind: "notice",
-				description:
-					'assets.html_handling is set to something other than "none"; ' +
-					"directory reads of .html files over ASSETS are unreliable " +
-					"without it",
-			});
+			if (sameLine) {
+				position = end;
+				afterLineComment = token === JSONC.SyntaxKind.LineCommentTrivia;
+			}
+		} else if (token !== JSONC.SyntaxKind.Trivia) {
+			break;
 		}
 	}
 
-	if (!changed) {
-		return {contents: null, actions};
-	}
+	const indent = indentAt(raw, last.offset);
+	const startsLine =
+		raw.slice(0, last.offset).endsWith("\n" + indent) || afterLineComment;
+	const separator = startsLine ? eol + indent : " ";
+	return (
+		raw.slice(0, lastEnd) +
+		(hasComma ? "" : ",") +
+		raw.slice(lastEnd, position) +
+		additions
+			.map((a) => separator + print(a, startsLine ? indent : null))
+			.join(",") +
+		(hasComma ? "," : "") +
+		raw.slice(position)
+	);
+}
 
-	const indent = /\n\t/.test(raw) ? "\t" : "  ";
-	return {contents: JSON.stringify(parsed, null, indent) + "\n", actions};
+function editJsonc(raw: string, additions: Addition[]): string | null {
+	const firstProperty = JSONC.parseTree(raw, [], JSONC_OPTIONS)?.children?.[0];
+	const indentUnit =
+		(firstProperty && indentAt(raw, firstProperty.offset)) || "  ";
+
+	let contents = raw;
+	for (const table of ["assets", null] as const) {
+		const group = additions.filter((a) => a.table === table);
+		if (group.length === 0) {
+			continue;
+		}
+		const root = JSONC.parseTree(contents, [], JSONC_OPTIONS);
+		const object =
+			root && (table ? JSONC.findNodeAtLocation(root, [table]) : root);
+		if (object?.type !== "object") {
+			return null;
+		}
+		contents = insertProperties(contents, object, group, indentUnit);
+	}
+	return contents;
 }
 
 // ============================================================================
 // SYNC
 // ============================================================================
+
+const FORMATS = {
+	toml: {parse: TOML.parse as (raw: string) => ConfigObject, edit: editToml},
+	json: {parse: parseJsonc, edit: editJsonc},
+};
+
+/**
+ * Find the config wrangler would read for a project. Like wrangler, look for
+ * each name in the directory and all its parents before trying the next name,
+ * so a wrangler.json in a parent beats a wrangler.toml in the project.
+ */
+export function findWranglerConfig(projectRoot: string): string | null {
+	for (const name of ["wrangler.json", "wrangler.jsonc", "wrangler.toml"]) {
+		let dir = resolve(projectRoot);
+		for (;;) {
+			const path = join(dir, name);
+			if (FS.statSync(path, {throwIfNoEntry: false})?.isFile()) {
+				return path;
+			}
+			const parent = dirname(dir);
+			if (parent === dir) {
+				break;
+			}
+			dir = parent;
+		}
+	}
+	return null;
+}
 
 function workerName(projectRoot: string): string {
 	let name = "shovel-app";
@@ -462,29 +618,20 @@ function workerName(projectRoot: string): string {
  * Compare the project's wrangler config with what the build requires.
  * Returns the additions (and notices for user-set values we won't touch);
  * with `save`, missing keys are written — existing values are never changed.
- *
- * Precedence mirrors wrangler: wrangler.jsonc, then wrangler.json, then
- * wrangler.toml.
  */
 export function syncWranglerConfig({
 	projectRoot,
+	configPath = findWranglerConfig(projectRoot),
 	desired,
 	save,
 }: {
 	projectRoot: string;
+	/** From findWranglerConfig(); null when the project has no config */
+	configPath?: string | null;
 	desired: WranglerDesired;
 	save: boolean;
 }): WranglerSyncResult {
-	const candidates = ["wrangler.jsonc", "wrangler.json", "wrangler.toml"];
-	let path: string | null = null;
-	for (const candidate of candidates) {
-		if (FS.existsSync(join(projectRoot, candidate))) {
-			path = join(projectRoot, candidate);
-			break;
-		}
-	}
-
-	if (path === null) {
+	if (configPath === null) {
 		const scaffoldPath = join(projectRoot, "wrangler.toml");
 		const contents = scaffoldToml(desired, workerName(projectRoot));
 		if (save) {
@@ -494,41 +641,73 @@ export function syncWranglerConfig({
 			path: scaffoldPath,
 			created: true,
 			wrote: save,
+			blocked: null,
 			actions: [{kind: "add", description: "create wrangler.toml"}],
 			contents,
 		};
 	}
 
-	const raw = FS.readFileSync(path, "utf8");
-	let result: {contents: string | null; actions: WranglerAction[]};
-	if (path.endsWith(".toml")) {
-		result = patchToml(raw, desired);
-	} else if (path.endsWith(".jsonc") && hasJsoncSyntax(raw)) {
-		// Editing would drop comments; report what's missing instead.
-		const probe = patchJson(raw.replace(/\/\/[^\n]*/g, ""), desired);
-		result = {contents: null, actions: probe.actions};
-		if (probe.contents !== null) {
-			result.actions.push({
-				kind: "notice",
-				description:
-					"wrangler.jsonc has comments, which shovel won't rewrite — " +
-					"apply the additions above manually",
-			});
-		}
-	} else {
-		result = patchJson(raw, desired);
-	}
-
-	const wrote = save && result.contents !== null;
-	if (wrote && result.contents !== null) {
-		FS.writeFileSync(path, result.contents);
-	}
-
-	return {
-		path,
+	const result: WranglerSyncResult = {
+		path: configPath,
 		created: false,
-		wrote,
-		actions: result.actions,
-		contents: result.contents,
+		wrote: false,
+		blocked: null,
+		actions: [],
+		contents: null,
 	};
+	const format = configPath.endsWith(".toml") ? "toml" : "json";
+	const {parse, edit} = FORMATS[format];
+
+	// Wrangler ignores a byte order mark, but the parsers don't.
+	const file = FS.readFileSync(configPath, "utf8");
+	const bom = file.startsWith("\uFEFF") ? "\uFEFF" : "";
+	const raw = file.slice(bom.length);
+
+	let config: ConfigObject;
+	try {
+		config = parse(raw);
+	} catch (error) {
+		const reason = (error as Error).message.split("\n")[0];
+		const {additions} = planAdditions({}, desired);
+		result.blocked = `it could not be parsed: ${reason}`;
+		result.actions.push({
+			kind: "notice",
+			description:
+				`the file could not be parsed (${reason}), so it was not checked. ` +
+				`This build needs: ${additions.map((a) => describe(a, format)).join("; ")}`,
+		});
+		return result;
+	}
+
+	const {additions, notices} = planAdditions(config, desired);
+	for (const addition of additions) {
+		result.actions.push({
+			kind: "add",
+			description: describe(addition, format),
+		});
+	}
+	for (const description of notices) {
+		result.actions.push({kind: "notice", description});
+	}
+	if (additions.length === 0) {
+		return result;
+	}
+
+	if (dirname(configPath) !== resolve(projectRoot)) {
+		result.blocked = "it is outside this project";
+		return result;
+	}
+
+	const contents = edit(raw, additions);
+	if (contents === null || !matchesAdditions(raw, contents, additions, parse)) {
+		result.blocked = "its layout can't be extended safely";
+		return result;
+	}
+
+	result.contents = bom + contents;
+	if (save) {
+		FS.writeFileSync(configPath, result.contents);
+		result.wrote = true;
+	}
+	return result;
 }

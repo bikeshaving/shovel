@@ -204,19 +204,45 @@ Output structure:
 ```
 dist/
 ├── server/
-│   └── server.js      # Single bundled worker
+│   └── worker.js      # Single bundled worker
 └── public/            # Static assets
 ```
 
-### wrangler.toml
+### Wrangler config
+
+Deploying needs a wrangler config that points at the build output. `--save` creates a `wrangler.toml`, or adds the missing settings to the config you have:
+
+```bash
+shovel build src/server.ts --platform cloudflare --save
+```
+
+Without `--save`, the build only warns about what is missing. The settings are:
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `main` | `dist/server/worker.js` | The built worker |
+| `compatibility_date` | `2024-09-23` | The first date with full `nodejs_compat` |
+| `compatibility_flags` | `["nodejs_compat"]` | Shovel uses `AsyncLocalStorage` |
+| `assets.directory` | `dist/public/` | Static assets |
+| `assets.binding` | `ASSETS` | Lets the worker read the `public` directory |
+| `assets.html_handling` | `none` | Keeps `.html` files readable under their own names |
+
+`--save` only fills gaps: a value you set is never changed, and comments and formatting are kept. Like wrangler, it reads `wrangler.json`, then `wrangler.jsonc`, then `wrangler.toml`, including in parent directories, but it only edits a file in the project itself. If it can't edit a file safely, it leaves it alone and lists what to add. The `assets` settings are skipped if your worker has no static assets.
+
+With `html_handling = "none"`, Cloudflare no longer serves `about.html` at `/about` or `index.html` at `/`; those requests go to your worker. Set another value if you want Cloudflare's behavior instead.
+
+Add your own bindings to the same file:
 
 ```toml
 name = "my-app"
-main = "dist/server/server.js"
-compatibility_date = "2024-01-01"
+main = "dist/server/worker.js"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
 
-[site]
-bucket = "./dist/public"
+[assets]
+directory = "dist/public/"
+binding = "ASSETS"
+html_handling = "none"
 
 [[d1_databases]]
 binding = "DB"

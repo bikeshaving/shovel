@@ -10,3 +10,4 @@ command = "bun run build"
 [assets]
 directory = "dist/public/"
 binding = "ASSETS"
+html_handling = "none"

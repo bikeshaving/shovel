@@ -45,6 +45,8 @@ Configure in `shovel.json`:
 
 ## Requirements
 
+`shovel build --platform cloudflare --save` adds the settings a build needs to your wrangler config, without changing the ones you set.
+
 Shovel requires Node.js compatibility for AsyncLocalStorage and process.env support. Add to your `wrangler.toml`:
 
 ```toml
@@ -99,7 +101,9 @@ bucket_name = "my-uploads-bucket"
 
 # Static assets (always uses ASSETS binding)
 [assets]
-directory = "./public"
+directory = "dist/public/"
+binding = "ASSETS"
+html_handling = "none"
 ```
 
 ## Directory Types
