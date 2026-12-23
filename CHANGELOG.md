@@ -21,9 +21,9 @@ All notable changes to Shovel will be documented in this file.
 
 ### Bug Fixes
 
-- **Errors keep their status in the worker pool** — an `HTTPError` thrown by a fetch handler running in a worker gets the response it would get with a single worker, such as a 401, instead of always a 500. ([#85](https://github.com/bikeshaving/shovel/pull/85))
-
 - **`MatchPattern` path params win over search params** — in `/users/:id`, a request for `/users/1?id=2` now gives `params.id === "1"`, so a query string can't spoof a path param. The search value stays in `search.groups`. ([#129](https://github.com/bikeshaving/shovel/pull/129))
+
+- **Errors keep their status in the worker pool** — an `HTTPError` thrown by a fetch handler running in a worker gets the response it would get with a single worker, such as a 401, instead of always a 500. ([#85](https://github.com/bikeshaving/shovel/pull/85))
 
 - **`@b9g/node-webworker` no longer drops early messages** — a message posted right after `new Worker(...)` could arrive while the worker script was still loading, before it had a listener, and was lost. The worker now queues messages until the script registers a `message` listener or sets `onmessage`, then delivers them in order. A worker that awaits a message at top level receives it instead of hanging.
 
