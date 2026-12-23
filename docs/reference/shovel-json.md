@@ -44,6 +44,7 @@ String values support environment variables and expressions.
 | `"node"` | Node.js |
 | `"bun"` | Bun |
 | `"cloudflare"` | Cloudflare Workers |
+| `"web"` | Browser Service Worker |
 
 ---
 

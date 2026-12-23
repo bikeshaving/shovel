@@ -89,7 +89,7 @@ Composable request/response processing before your route handlers run. See [Midd
 
 ## Platform
 
-The target runtime for your application, selected via `--platform` or `shovel.json` and auto-detected when omitted. Supported values include `node`, `bun`, and `cloudflare`. See [CLI](../reference/cli.md#platform-detection) and [shovel.json](../reference/shovel-json.md#platform).
+The target runtime for your application, selected via `--platform` or `shovel.json` and auto-detected when omitted. Supported values include `node`, `bun`, `cloudflare`, and `web`. See [CLI](../reference/cli.md#platform-detection) and [shovel.json](../reference/shovel-json.md#platform).
 
 ## Public Directory (`public/`)
 

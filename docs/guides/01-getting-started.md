@@ -66,6 +66,7 @@ Shovel supports multiple deployment targets:
 - **Node.js** - `--platform node`
 - **Bun** - `--platform bun` (default)
 - **Cloudflare Workers** - `--platform cloudflare`
+- **Browser Service Worker** - `--platform web`
 
 Example with a specific platform:
 

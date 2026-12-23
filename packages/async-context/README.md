@@ -230,6 +230,8 @@ This package works in any JavaScript runtime that supports `AsyncLocalStorage`:
 - Deno
 - Cloudflare Workers (with "nodejs_compat" flag)
 
+Browsers have no `AsyncLocalStorage`. Shovel builds for browsers replace this package with a version whose context ends at the first `await`; see [`@b9g/platform-web`](../platform-web/README.md#limits).
+
 ## Differences from TC39 Proposal
 
 This polyfill implements the core TC39 AsyncContext API:

@@ -255,6 +255,39 @@ Configure Cloudflare bindings in `shovel.json`:
 
 ---
 
+## Browser Service Worker
+
+The app runs in the visitor's browser, and any static host can serve it.
+
+```bash
+shovel build src/server.ts --platform web
+```
+
+Output structure:
+
+```
+dist/
+├── server/
+│   └── worker.js      # The Service Worker
+└── public/            # Static assets
+```
+
+Serve the contents of `dist/public` and `dist/server/worker.js` from the root of the site, over HTTPS, with a page that registers the worker:
+
+```html
+<!doctype html>
+<script>
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    location.reload();
+  });
+  navigator.serviceWorker.register("/worker.js");
+</script>
+```
+
+A browser cannot do everything a server can. The [`@b9g/platform-web` README](https://github.com/bikeshaving/shovel/tree/main/packages/platform-web#limits) lists the limits, which include top-level await, environment variables and `HttpOnly` cookies.
+
+---
+
 ## Reverse Proxy
 
 ### Nginx

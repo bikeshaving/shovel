@@ -75,6 +75,7 @@ shovel build <entrypoint> [options]
 ```bash
 shovel build src/server.ts
 shovel build src/server.ts --platform cloudflare
+shovel build src/server.ts --platform web
 shovel build src/server.ts --lifecycle
 ```
 
@@ -100,9 +101,18 @@ dist/
 └── public/
 ```
 
+Web:
+
+```
+dist/
+├── server/
+│   └── worker.js
+└── public/
+```
+
 ### --lifecycle
 
-Runs ServiceWorker lifecycle events without starting server.
+Runs ServiceWorker lifecycle events without starting server. Not supported with `--platform web`, where the browser runs them.
 
 | Stage | Events |
 |-------|--------|
