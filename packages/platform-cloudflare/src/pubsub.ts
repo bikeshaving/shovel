@@ -34,9 +34,9 @@ import {getLogger} from "@logtape/logtape";
 
 /**
  * RPC surfaces. Control-plane operations use Durable Object RPC methods, not
- * fetch routes: fetch on these DOs is externally reachable (the worker
- * forwards any websocket upgrade), so a fetch-based control plane would let
- * outside clients forge internal publishes. RPC methods are only callable
+ * fetch routes: the worker forwards outside upgrade requests to the WebSocket
+ * DO, so a fetch-based control plane would let clients forge internal
+ * publishes. RPC methods are only callable
  * from code holding the binding.
  */
 interface PubSubDORpc {
@@ -351,8 +351,7 @@ export class ShovelPubSubDO extends DurableObject {
 
 		// The ONLY fetch surface: the held-open receive WebSocket for non-DO
 		// subscribers. All control-plane operations (subscribe/unsubscribe/
-		// publish) are RPC methods — fetch is externally reachable via the
-		// worker's upgrade forwarding, RPC is not.
+		// publish) are RPC methods, which only code holding the binding can call.
 		if (request.headers.get("Upgrade")?.toLowerCase() === "websocket") {
 			const pair = new WebSocketPair();
 			const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
@@ -360,6 +359,8 @@ export class ShovelPubSubDO extends DurableObject {
 			return new Response(null, {status: 101, webSocket: client} as any);
 		}
 
+		// Leaving a request body unread can reset the caller's connection
+		await request.arrayBuffer();
 		return new Response("Not Found", {status: 404});
 	}
 

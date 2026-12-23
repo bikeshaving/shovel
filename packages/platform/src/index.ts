@@ -540,11 +540,6 @@ export class ServiceWorkerPool {
 	}
 
 	/**
-	 * Close every pool-owned WebSocket connection and clear ownership
-	 * bookkeeping. Called before reload / terminate so clients see a proper
-	 * close frame instead of a socket wired to a worker that no longer exists.
-	 */
-	/**
 	 * Wait (bounded) for the platform's close events to round-trip through
 	 * sendWebSocketClose after #closePooledWebSockets. Without this, worker
 	 * termination races the close events: the owner map still points at
@@ -573,6 +568,12 @@ export class ServiceWorkerPool {
 		}
 	}
 
+	/**
+	 * Close every pool-owned WebSocket connection; #drainClosedWebSockets
+	 * clears the bookkeeping. Called before reload / terminate so clients see
+	 * a proper close frame instead of a socket wired to a worker that no
+	 * longer exists.
+	 */
 	#closePooledWebSockets(code: number, reason: string): void {
 		if (!this.#wsHandlers || this.#wsConnectionOwners.size === 0) return;
 		// Ask the platform to close each pool-owned socket. The owner-map

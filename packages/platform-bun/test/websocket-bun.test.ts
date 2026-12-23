@@ -320,3 +320,21 @@ test("an invalid close() throws in the handler and leaves the socket usable", as
 	expect(await closed).toEqual({code: 4000, reason: "bye"});
 	expect(errors).toEqual(["InvalidAccessError", "SyntaxError"]);
 }, 5000);
+
+test("a message over the size limit closes the connection", async () => {
+	const sizes: number[] = [];
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.upgradeWebSocket();
+		});
+		addShovelListener("websocketmessage", (event: any) => {
+			sizes.push(event.data.byteLength);
+		});
+	});
+
+	const ws = await connect(url);
+	const closed = waitForClose(ws);
+	ws.send(new Uint8Array(16 * 1024 * 1024 + 1));
+	await closed;
+	expect(sizes).toEqual([]);
+}, 10000);

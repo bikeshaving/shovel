@@ -301,8 +301,8 @@ export class ShovelWebSocketDO extends DurableObject {
 	/**
 	 * Push-on-publish (RPC): the pubsub DO wakes us so cross-isolate publishes
 	 * reach this DO's local BC subscribers even after hibernation. An RPC
-	 * method, not a fetch route — fetch is externally reachable through the
-	 * worker's upgrade forwarding, so a fetch-based control plane would let
+	 * method, not a fetch route — the worker forwards accepted upgrade
+	 * requests here with the client's own URL and headers, so a fetch-based control plane would let
 	 * outside clients inject messages into every subscribed socket.
 	 */
 	async _shovelPublish(

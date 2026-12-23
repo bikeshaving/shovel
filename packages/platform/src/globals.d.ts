@@ -206,6 +206,16 @@ declare global {
 		 *
 		 * On a request that isn't a WebSocket handshake (a GET with
 		 * `Upgrade: websocket`), it responds 426 Upgrade Required instead.
+		 *
+		 * Browsers let any site open a WebSocket to your server, and send your
+		 * cookies with it. When cookies identify the user, check where the
+		 * request came from before accepting:
+		 *
+		 * @example
+		 * if (event.request.headers.get("Origin") !== "https://example.com") {
+		 *   event.respondWith(new Response("Forbidden", {status: 403}));
+		 *   return;
+		 * }
 		 */
 		upgradeWebSocket(
 			init?:
@@ -245,7 +255,10 @@ declare global {
 	interface WebSocketMessageEvent<Data = unknown> extends ExtendableEvent {
 		/** The connection that sent this message. */
 		readonly source: WebSocketConnection<Data>;
-		/** The message payload. */
+		/**
+		 * The message payload. On Node and Bun, a message over 16 MiB closes
+		 * the connection instead of being delivered.
+		 */
 		readonly data: string | ArrayBuffer;
 	}
 

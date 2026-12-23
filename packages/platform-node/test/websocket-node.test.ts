@@ -1,5 +1,6 @@
 import {test, expect, afterEach} from "bun:test";
 import * as HTTP from "node:http";
+import * as NET from "node:net";
 import WebSocket from "ws";
 import {attachNodeWebSocketHandler} from "../src/_websocket.js";
 import {
@@ -412,4 +413,70 @@ test("an invalid close() throws in the handler and leaves the socket usable", as
 	expect(await message).toBe("still open");
 	expect(await closed).toEqual({code: 4000, reason: "bye"});
 	expect(errors).toEqual(["InvalidAccessError", "SyntaxError"]);
+}, 5000);
+
+test("a message over the size limit closes the connection", async () => {
+	const sizes: number[] = [];
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.upgradeWebSocket();
+		});
+		addShovelListener("websocketmessage", (event: any) => {
+			sizes.push(event.data.byteLength);
+		});
+	});
+
+	const ws = await connect(url);
+	const closed = waitForClose(ws);
+	ws.send(new Uint8Array(16 * 1024 * 1024 + 1));
+	await closed;
+	expect(sizes).toEqual([]);
+}, 10000);
+
+/** Send an upgrade request as raw bytes and return the response's text. */
+async function rawUpgrade(lines: string[]): Promise<string> {
+	const socket = NET.connect(port, "127.0.0.1");
+	socket.end(
+		[
+			...lines,
+			"Connection: Upgrade",
+			"Upgrade: websocket",
+			"Sec-WebSocket-Version: 13",
+			"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+			"",
+			"",
+		].join("\r\n"),
+	);
+	const chunks: Buffer[] = [];
+	for await (const chunk of socket) chunks.push(chunk as Buffer);
+	return Buffer.concat(chunks).toString("utf8");
+}
+
+test("the upgrade request's URL can't be rewritten by its Host or target", async () => {
+	const urls: string[] = [];
+	await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			urls.push(event.request.url);
+			event.respondWith(new Response("no", {status: 403}));
+		});
+	});
+
+	expect(
+		await rawUpgrade(["GET /ws HTTP/1.1", "Host: example.com/admin?x="]),
+	).toStartWith("HTTP/1.1 400");
+	expect(urls).toEqual([]);
+
+	expect(
+		await rawUpgrade(["GET //evil.test/ws HTTP/1.1", "Host: example.com"]),
+	).toStartWith("HTTP/1.1 403");
+	expect(
+		await rawUpgrade([
+			"GET http://evil.test/ws?a=1 HTTP/1.1",
+			"Host: example.com",
+		]),
+	).toStartWith("HTTP/1.1 403");
+	expect(urls).toEqual([
+		"http://example.com//evil.test/ws",
+		"http://example.com/ws?a=1",
+	]);
 }, 5000);

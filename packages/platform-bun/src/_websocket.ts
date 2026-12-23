@@ -40,6 +40,12 @@ import {
 const logger = getLogger(["shovel", "platform", "bun", "websocket"]);
 
 /**
+ * Largest message accepted, in bytes; a larger one closes the connection. This
+ * is Bun's default, written out because the Node adapter matches it.
+ */
+const MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
+
+/**
  * Per-WebSocket attachment data stored on `ServerWebSocket.data`.
  * Keeps the runtime Connection reachable from Bun's websocket callbacks.
  */
@@ -76,6 +82,7 @@ export function createBunPoolWebSocketAdapter(pool: {
 }): {
 	fetch: (request: Request, server: any) => Promise<Response | undefined>;
 	websocket: {
+		maxPayloadLength: number;
 		open(ws: any): void;
 		message(ws: any, message: string | Buffer): void;
 		close(ws: any, code: number, reason: string): void;
@@ -153,6 +160,7 @@ export function createBunPoolWebSocketAdapter(pool: {
 	};
 
 	const websocket = {
+		maxPayloadLength: MAX_MESSAGE_SIZE,
 		open(ws: any) {
 			const data = ws.data as BunWebSocketData;
 			liveSockets.set(data.connectionId, ws);
@@ -219,6 +227,7 @@ export function createBunWebSocketServer(
 ): {
 	fetch: (request: Request, server: any) => Promise<Response | undefined>;
 	websocket: {
+		maxPayloadLength: number;
 		open(ws: any): void;
 		message(ws: any, message: string | Buffer): void;
 		close(ws: any, code: number, reason: string): void;
@@ -313,6 +322,7 @@ export function createBunWebSocketServer(
 	};
 
 	const websocket = {
+		maxPayloadLength: MAX_MESSAGE_SIZE,
 		open(ws: any) {
 			const data = ws.data as BunWebSocketData;
 			const entry = connections.get(data.connectionId);

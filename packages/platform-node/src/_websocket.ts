@@ -39,8 +39,16 @@ import {
 	createOrderedDispatch,
 	drainWebSocketMessageWork,
 } from "@b9g/platform/runtime";
+import {buildRequestURL} from "./_request-url.js";
 
 const logger = getLogger(["shovel", "platform", "node", "websocket"]);
+
+/**
+ * Largest message accepted, in bytes; a larger one closes the connection with
+ * 1009. The same as the Bun adapter's, and well under `ws`'s default of
+ * 100 MiB, which lets one client make the server buffer that much per message.
+ */
+const MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
 
 /**
  * Install an upgrade listener. Returns a cleanup function that removes the
@@ -94,7 +102,11 @@ export function attachNodeWebSocketHandler(
 		// AND a leaked hijacked socket.
 		let request: Request;
 		try {
-			const url = `http://${req.headers.host}${req.url}`;
+			const url = buildRequestURL(
+				req,
+				socket.localAddress ?? "localhost",
+				socket.localPort ?? 80,
+			);
 			const hasBody = req.method !== "GET" && req.method !== "HEAD";
 			request = new Request(url, {
 				method: req.method,
@@ -162,7 +174,10 @@ export function attachNodeWebSocketHandler(
 			return;
 		}
 
-		const wss = new wsModule.WebSocketServer({noServer: true});
+		const wss = new wsModule.WebSocketServer({
+			noServer: true,
+			maxPayload: MAX_MESSAGE_SIZE,
+		});
 		// Carry any Set-Cookie values the handler added via cookieStore onto
 		// the 101 handshake. `ws` exposes a "headers" event for adding raw
 		// HTTP header lines before it writes the response.
@@ -249,11 +264,6 @@ export function attachNodeWebSocketHandler(
 	};
 
 	httpServer.on("upgrade", upgradeListener);
-
-	/**
-	 * Chain a dispatch after the last one for this connection so handlers
-	 * observe messages (and the final close) in arrival order.
-	 */
 
 	return async () => {
 		httpServer.off("upgrade", upgradeListener);
@@ -379,7 +389,11 @@ export function attachNodePoolWebSocketHandler(
 		// AND a leaked hijacked socket.
 		let request: Request;
 		try {
-			const url = `http://${req.headers.host}${req.url}`;
+			const url = buildRequestURL(
+				req,
+				socket.localAddress ?? "localhost",
+				socket.localPort ?? 80,
+			);
 			const hasBody = req.method !== "GET" && req.method !== "HEAD";
 			request = new Request(url, {
 				method: req.method,
@@ -424,7 +438,10 @@ export function attachNodePoolWebSocketHandler(
 					);
 					return;
 				}
-				const wss = new wsModule.WebSocketServer({noServer: true});
+				const wss = new wsModule.WebSocketServer({
+					noServer: true,
+					maxPayload: MAX_MESSAGE_SIZE,
+				});
 				if (setCookieHeaders?.length) {
 					wss.on("headers", (headers: string[]) => {
 						for (const sc of setCookieHeaders) {
