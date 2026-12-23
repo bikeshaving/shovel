@@ -26,68 +26,52 @@ export const name = "web";
 /**
  * Get entry points for bundling.
  *
- * Web platform produces a single Service Worker file.
- * The generated code captures native SW APIs before ServiceWorkerGlobals.install()
- * replaces them, then bridges real SW fetch events to Shovel's dispatchRequest().
+ * The web platform produces a single Service Worker file. The entry loads the
+ * app with require(), which esbuild turns into a synchronous call: the app has
+ * to add its event listeners while the worker's script is first evaluated.
+ * `import` would run the app before startServiceWorker() has set up its
+ * globals, and `import()` would run it too late.
  */
 export function getEntryPoints(
 	userEntryPath: string,
-	_mode: "development" | "production",
+	mode: "development" | "production",
 ): EntryPoints {
-	const safePath = JSON.stringify(userEntryPath);
+	return {
+		worker: `// Browser Service Worker Entry
+import {config} from "shovel:config";
+import assets from "shovel:assets";
+import {startServiceWorker} from "@b9g/platform-web/runtime";
 
-	const workerCode = `// Browser Service Worker Entry
-import { config } from "shovel:config";
-import { initializeRuntime, createFetchHandler } from "@b9g/platform-web/runtime";
-import assetManifest from "shovel:assets";
-
-// Capture natives BEFORE ServiceWorkerGlobals.install() replaces them
-const nativeAddEventListener = self.addEventListener.bind(self);
-const nativeCaches = self.caches;
-
-// Initialize runtime (installs ServiceWorker globals)
-const registration = await initializeRuntime(config);
-
-// Import user code (registers event handlers via shimmed self.addEventListener)
-await import(${safePath});
-
-const handleFetch = createFetchHandler(registration);
-
-nativeAddEventListener("install", (event) => {
-  event.waitUntil((async () => {
-    // Pre-cache static assets
-    const cache = await nativeCaches.open("shovel-assets-v1");
-    const urls = Object.values(assetManifest.assets || {}).filter(e => e && e.url).map(e => e.url);
-    if (urls.length) await cache.addAll(urls);
-    await self.skipWaiting();
-  })());
+startServiceWorker({
+	config,
+	assets,
+	development: ${mode === "development"},
+	loadApp: () => {
+		require(${JSON.stringify(userEntryPath)});
+	},
 });
-
-nativeAddEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
-});
-
-nativeAddEventListener("fetch", (event) => {
-  event.respondWith(handleFetch(event.request));
-});
-`;
-
-	return {worker: workerCode};
+`,
+	};
 }
 
 /**
  * Get ESBuild configuration for browser Service Workers.
  *
- * Uses browser platform with worker conditions. No externals — everything
- * must be bundled into the SW since there's no runtime module system.
+ * Nothing is external, since a worker has no modules to load at runtime.
+ * The output is a classic script, which every browser accepts as a worker, and
+ * esbuild refuses to build one that needs top-level await.
  */
 export function getESBuildConfig(): ESBuildConfig {
 	return {
 		platform: "browser",
+		format: "iife",
 		conditions: ["worker", "browser"],
 		external: [],
 		define: {
-			"process.env": "({MODE:'production'})",
+			// A browser has no environment. Values are not baked in from the
+			// build's own, because the bundle is public.
+			"process.env": "{}",
+			"import.meta.env": "{}",
 		},
 		alias: {
 			"@b9g/async-context": "@b9g/platform-web/async-context-stub",

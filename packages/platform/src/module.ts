@@ -27,6 +27,11 @@ export type EntryPoints = Record<string, string>;
 export interface ESBuildConfig {
 	/** Target platform: "node" or "browser" */
 	platform?: "node" | "browser";
+	/**
+	 * Output format (default: "esm"). "iife" makes a classic script, which
+	 * cannot contain top-level await: a build that needs it fails.
+	 */
+	format?: "esm" | "iife";
 	/** Export conditions for package.json resolution */
 	conditions?: string[];
 	/** Modules to exclude from bundling */

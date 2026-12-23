@@ -1,164 +1,180 @@
 /**
- * Web Cache Directory
+ * Read-only access to the build's static assets, as a directory.
  *
- * Read-only FileSystemDirectoryHandle backed by the browser's Cache API.
- * Assets pre-cached during Service Worker install are served via cache.match().
- * Used by assetsMiddleware() through self.directories.open("public").
+ * The generated entry registers the asset manifest, which says what files
+ * exist, and stores the files in a cache when the worker is installed. The
+ * assets() middleware reads them with self.directories.open("public").
  */
 
-/**
- * Capture native caches before ServiceWorkerGlobals overwrites them.
- */
-const nativeCaches: CacheStorage | undefined = globalThis.caches;
+import {getAssetsManifest, type AssetManifest} from "@b9g/assets/manifest";
+import {validateName} from "@b9g/filesystem";
+import {readAsset} from "./internal/asset-cache.js";
 
-const ASSET_CACHE_NAME = "shovel-assets-v1";
+type DirectoryIndex = Map<string, Map<string, "file" | "directory">>;
 
-/**
- * FileSystemFileHandle backed by a cached Response.
- */
-class WebCacheFileHandle implements FileSystemFileHandle {
+const indexes = new WeakMap<AssetManifest, DirectoryIndex>();
+
+/** Directory path, with a trailing slash, to the names and kinds in it */
+function getIndex(): DirectoryIndex {
+	const manifest = getAssetsManifest();
+	if (!manifest) return new Map();
+	let index = indexes.get(manifest);
+	if (index) return index;
+
+	index = new Map();
+	for (const entry of Object.values(manifest.assets ?? {})) {
+		if (!entry?.url?.startsWith("/") || entry.url.startsWith("//")) continue;
+		const names = entry.url.split("/").filter(Boolean);
+		let path = "/";
+		for (const [i, name] of names.entries()) {
+			let children = index.get(path);
+			if (!children) index.set(path, (children = new Map()));
+			// A name that is both a file and a directory is a directory
+			if (i < names.length - 1) {
+				children.set(name, "directory");
+			} else if (!children.has(name)) {
+				children.set(name, "file");
+			}
+			path += name + "/";
+		}
+	}
+	indexes.set(manifest, index);
+	return index;
+}
+
+function notFound(name: string): DOMException {
+	return new DOMException(
+		`A requested file or directory could not be found: ${name}`,
+		"NotFoundError",
+	);
+}
+
+function readOnly(): DOMException {
+	return new DOMException("Static assets are read-only", "NotAllowedError");
+}
+
+/** A static asset */
+export class WebCacheFileHandle implements FileSystemFileHandle {
 	readonly kind: "file";
 	readonly name: string;
-	#url: string;
+	/** @internal URL path of the asset */
+	readonly path: string;
 
-	constructor(url: string, name: string) {
+	constructor(path: string, name: string) {
 		this.kind = "file";
-		this.#url = url;
+		this.path = path;
 		this.name = name;
 	}
 
 	async getFile(): Promise<File> {
-		if (!nativeCaches) {
-			throw new DOMException("Cache API not available", "NotFoundError");
-		}
-
-		const cache = await nativeCaches.open(ASSET_CACHE_NAME);
-		const response = await cache.match(this.#url);
-
-		if (!response) {
-			throw new DOMException(
-				`A requested file or directory could not be found: ${this.name}`,
-				"NotFoundError",
-			);
-		}
-
-		const blob = await response.blob();
-		const contentType =
-			response.headers.get("content-type") || "application/octet-stream";
-
-		return new File([blob], this.name, {type: contentType});
+		const response = await readAsset(this.path);
+		if (!response) throw notFound(this.name);
+		const modified = Date.parse(response.headers.get("last-modified") ?? "");
+		return new File([await response.blob()], this.name, {
+			type: response.headers.get("content-type") || "application/octet-stream",
+			...(Number.isNaN(modified) ? {} : {lastModified: modified}),
+		});
 	}
 
 	async createWritable(
 		_options?: FileSystemCreateWritableOptions,
 	): Promise<FileSystemWritableFileStream> {
-		throw new DOMException("Cache assets are read-only", "NotAllowedError");
+		throw readOnly();
 	}
 
 	async createSyncAccessHandle(): Promise<FileSystemSyncAccessHandle> {
 		throw new DOMException("Sync access not supported", "NotSupportedError");
 	}
 
-	isSameEntry(other: FileSystemHandle): Promise<boolean> {
-		return Promise.resolve(
-			other instanceof WebCacheFileHandle && other.#url === this.#url,
-		);
+	async isSameEntry(other: FileSystemHandle): Promise<boolean> {
+		return other instanceof WebCacheFileHandle && other.path === this.path;
 	}
 }
 
-/**
- * Read-only FileSystemDirectoryHandle backed by Cache API.
- *
- * Provides access to static assets pre-cached during SW install.
- * Directory listing is not supported (Cache API doesn't support prefix enumeration easily).
- */
-class WebCacheDirectoryHandle implements FileSystemDirectoryHandle {
+/** A directory of static assets */
+export class WebCacheDirectoryHandle implements FileSystemDirectoryHandle {
 	readonly kind: "directory";
 	readonly name: string;
-	#basePath: string;
+	/** @internal URL path of the directory, with a trailing slash */
+	readonly path: string;
 
-	constructor(basePath = "/") {
+	constructor(path = "/") {
+		const names = path.split("/").filter(Boolean);
 		this.kind = "directory";
-		this.#basePath = basePath.endsWith("/") ? basePath : basePath + "/";
-		this.name = basePath.split("/").filter(Boolean).pop() || "assets";
+		this.name = names.at(-1) ?? "";
+		this.path = names.length > 0 ? `/${names.join("/")}/` : "/";
+	}
+
+	#getKind(name: string, create?: boolean): "file" | "directory" {
+		validateName(name);
+		const kind = getIndex().get(this.path)?.get(name);
+		if (!kind) throw create ? readOnly() : notFound(name);
+		return kind;
 	}
 
 	async getFileHandle(
 		name: string,
-		_options?: FileSystemGetFileOptions,
+		options?: FileSystemGetFileOptions,
 	): Promise<FileSystemFileHandle> {
-		if (!nativeCaches) {
-			throw new DOMException("Cache API not available", "NotFoundError");
+		if (this.#getKind(name, options?.create) !== "file") {
+			throw new DOMException(`Not a file: ${name}`, "TypeMismatchError");
 		}
-
-		const path = this.#basePath + name;
-		const cache = await nativeCaches.open(ASSET_CACHE_NAME);
-		// Try matching against the origin-relative URL
-		const response = await cache.match(new Request(path));
-
-		if (!response) {
-			throw new DOMException(
-				`A requested file or directory could not be found: ${name}`,
-				"NotFoundError",
-			);
-		}
-
-		return new WebCacheFileHandle(path, name);
+		return new WebCacheFileHandle(this.path + name, name);
 	}
 
 	async getDirectoryHandle(
 		name: string,
-		_options?: FileSystemGetDirectoryOptions,
+		options?: FileSystemGetDirectoryOptions,
 	): Promise<FileSystemDirectoryHandle> {
-		return new WebCacheDirectoryHandle(this.#basePath + name);
+		if (this.#getKind(name, options?.create) !== "directory") {
+			throw new DOMException(`Not a directory: ${name}`, "TypeMismatchError");
+		}
+		return new WebCacheDirectoryHandle(this.path + name);
 	}
 
 	async removeEntry(
 		_name: string,
 		_options?: FileSystemRemoveOptions,
 	): Promise<void> {
-		throw new DOMException(
-			"Cache assets directory is read-only",
-			"NotAllowedError",
-		);
+		throw readOnly();
 	}
 
 	async resolve(
-		_possibleDescendant: FileSystemHandle,
+		possibleDescendant: FileSystemHandle,
 	): Promise<string[] | null> {
-		return null;
+		if (
+			!(possibleDescendant instanceof WebCacheFileHandle) &&
+			!(possibleDescendant instanceof WebCacheDirectoryHandle)
+		) {
+			return null;
+		}
+		const {path} = possibleDescendant;
+		return path.startsWith(this.path)
+			? path.slice(this.path.length).split("/").filter(Boolean)
+			: null;
 	}
 
-	// The element type must be the FileSystemFileHandle | FileSystemDirectoryHandle
-	// union (not the FileSystemHandle base): newer lib.webworker declares the
-	// iterator members with the union, and a wider yield type makes the class
-	// unassignable to FileSystemDirectoryHandle.
-	// eslint-disable-next-line require-yield
 	async *entries(): AsyncIterableIterator<
 		[string, FileSystemFileHandle | FileSystemDirectoryHandle]
 	> {
-		throw new DOMException(
-			"Directory listing not supported for cache-backed assets",
-			"NotSupportedError",
-		);
+		for (const [name, kind] of getIndex().get(this.path) ?? []) {
+			yield [
+				name,
+				kind === "file"
+					? new WebCacheFileHandle(this.path + name, name)
+					: new WebCacheDirectoryHandle(this.path + name),
+			];
+		}
 	}
 
-	// eslint-disable-next-line require-yield
 	async *keys(): AsyncIterableIterator<string> {
-		throw new DOMException(
-			"Directory listing not supported for cache-backed assets",
-			"NotSupportedError",
-		);
+		for await (const [name] of this.entries()) yield name;
 	}
 
-	// eslint-disable-next-line require-yield
 	async *values(): AsyncIterableIterator<
 		FileSystemFileHandle | FileSystemDirectoryHandle
 	> {
-		throw new DOMException(
-			"Directory listing not supported for cache-backed assets",
-			"NotSupportedError",
-		);
+		for await (const [, handle] of this.entries()) yield handle;
 	}
 
 	[Symbol.asyncIterator](): AsyncIterableIterator<
@@ -167,28 +183,18 @@ class WebCacheDirectoryHandle implements FileSystemDirectoryHandle {
 		return this.entries();
 	}
 
-	isSameEntry(other: FileSystemHandle): Promise<boolean> {
-		return Promise.resolve(
-			other instanceof WebCacheDirectoryHandle &&
-				other.#basePath === this.#basePath,
-		);
+	async isSameEntry(other: FileSystemHandle): Promise<boolean> {
+		return other instanceof WebCacheDirectoryHandle && other.path === this.path;
 	}
 }
 
 /**
- * DirectoryClass for browser Cache API-backed assets.
- * Used by the factory pattern via config defaults.
+ * The class that shovel.json names for a directory. `path` selects a
+ * subdirectory of the assets.
  */
 export class WebCacheDirectory extends WebCacheDirectoryHandle {
 	constructor(_name: string, options: {path?: string} = {}) {
-		const basePath = options.path ?? "/";
-		const normalizedBase =
-			basePath === "/"
-				? "/"
-				: basePath.startsWith("/")
-					? basePath
-					: `/${basePath}`;
-		super(normalizedBase);
+		super(options.path);
 	}
 }
 

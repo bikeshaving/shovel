@@ -5,151 +5,219 @@
  * This file is dynamically imported and NEVER included in the browser bundle.
  *
  * Routes:
- * - /sw.js → serves the built Service Worker bundle
- * - /__shovel/events → SSE endpoint for live reload
- * - /static/* → serves content-hashed assets from dist/public/static/
- * - Everything else → HTML shell that registers the SW
+ * - /sw.js → the built Service Worker
+ * - /__shovel/events → the current build's ID, sent again after each rebuild
+ * - /__shovel/client.js → live reload; the worker adds it to the app's pages
+ * - files in dist/public → static assets
+ * - other page loads → HTML shell that registers the worker
  */
 
+import {createHash} from "node:crypto";
+import {readFile, realpath} from "node:fs/promises";
 import {
 	createServer,
 	type IncomingMessage,
 	type ServerResponse,
 } from "node:http";
-import {readFile, stat} from "node:fs/promises";
-import {dirname, join, extname} from "node:path";
+import {isIP, type AddressInfo} from "node:net";
+import {dirname, join, sep} from "node:path";
 import type {DevServerOptions, DevServer} from "@b9g/platform/module";
 import {getLogger} from "@logtape/logtape";
+import mime from "mime";
 
 const logger = getLogger(["shovel", "platform"]);
 
-// Simple MIME type map for static assets
-const MIME_TYPES: Record<string, string> = {
-	".js": "application/javascript",
-	".mjs": "application/javascript",
-	".css": "text/css",
-	".html": "text/html",
-	".json": "application/json",
-	".png": "image/png",
-	".jpg": "image/jpeg",
-	".jpeg": "image/jpeg",
-	".gif": "image/gif",
-	".svg": "image/svg+xml",
-	".ico": "image/x-icon",
-	".woff": "font/woff",
-	".woff2": "font/woff2",
-	".ttf": "font/ttf",
-	".webp": "image/webp",
-	".avif": "image/avif",
-	".webm": "video/webm",
-	".mp4": "video/mp4",
-	".wasm": "application/wasm",
-};
-
-function getMimeType(filePath: string): string {
-	return (
-		MIME_TYPES[extname(filePath).toLowerCase()] || "application/octet-stream"
-	);
-}
+// ============================================================================
+// PAGES
+// ============================================================================
 
 /**
- * HTML shell that registers the Service Worker and handles live reload.
+ * Live reload. When the build changes, the page installs the new worker, waits
+ * for it to take over, and reloads.
  *
- * On first visit: registers /sw.js as a module SW → waits for activation → reloads.
- * SSE listener watches for `reload` events → re-registers SW → reloads page.
+ * The first message can already announce a new worker, if the build finished
+ * between the page's load and this connection.
  */
-function getHTMLShell(_port: number): string {
-	return `<!DOCTYPE html>
+const CLIENT_SCRIPT = `let build;
+
+function settled(worker) {
+	return new Promise((resolve) => {
+		const check = () => {
+			if (worker.state === "activated" || worker.state === "redundant") {
+				resolve(worker.state);
+			}
+		};
+		worker.addEventListener("statechange", check);
+		check();
+	});
+}
+
+async function update(next) {
+	const changed = build !== undefined && build !== next;
+	build = next;
+	const registration = await navigator.serviceWorker?.getRegistration();
+	if (registration) {
+		await registration.update();
+		const worker = registration.installing || registration.waiting;
+		if (worker) {
+			if ((await settled(worker)) === "activated") {
+				location.reload();
+			} else {
+				console.error("[shovel] The new Service Worker could not be installed");
+			}
+			return;
+		}
+	}
+	if (changed) location.reload();
+}
+
+function connect() {
+	const events = new EventSource("/__shovel/events");
+	events.addEventListener("build", (event) => {
+		update(event.data).catch((error) => {
+			console.error("[shovel] The Service Worker could not be updated:", error);
+		});
+	});
+	events.addEventListener("error", () => {
+		// The browser reconnects by itself unless it has given up
+		if (events.readyState === EventSource.CLOSED) setTimeout(connect, 2000);
+	});
+}
+
+connect();
+`;
+
+/**
+ * The page the server sends when no worker has answered: on the first visit,
+ * or when the app did not handle the URL.
+ */
+const SHELL = `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shovel Dev</title>
 <style>
-  body { font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #f5f5f5; }
-  .loading { text-align: center; color: #666; }
-  .loading h2 { font-weight: 400; }
-  .spinner { width: 40px; height: 40px; border: 3px solid #ddd; border-top-color: #333; border-radius: 50%; animation: spin 0.8s linear infinite; margin: 0 auto 16px; }
-  @keyframes spin { to { transform: rotate(360deg); } }
+	body { font-family: system-ui, sans-serif; display: grid; place-items: center; height: 100vh; margin: 0; color: #666; background: #f5f5f5; }
 </style>
 </head>
 <body>
-<div class="loading">
-  <div class="spinner"></div>
-  <h2>Starting Service Worker...</h2>
-  <p id="status">Registering...</p>
-</div>
+<p id="status">Starting the Service Worker…</p>
+<script type="module" src="/__shovel/client.js"></script>
 <script type="module">
-const status = document.getElementById("status");
+const RELOADED = "shovel:reloaded";
+const show = (text) => { document.getElementById("status").textContent = text; };
 
-async function registerAndActivate() {
-  try {
-    if (!("serviceWorker" in navigator)) {
-      status.textContent = "Service Workers not supported in this browser.";
-      return;
-    }
-
-    status.textContent = "Registering Service Worker...";
-    const reg = await navigator.serviceWorker.register("/sw.js", { type: "module" });
-
-    // Wait for the SW to be active
-    const sw = reg.installing || reg.waiting || reg.active;
-    if (sw && sw.state !== "activated") {
-      await new Promise((resolve) => {
-        sw.addEventListener("statechange", () => {
-          if (sw.state === "activated") resolve();
-        });
-      });
-    }
-
-    // If this is the first activation, reload so the SW handles the page
-    if (!navigator.serviceWorker.controller) {
-      status.textContent = "Service Worker activated, reloading...";
-      location.reload();
-      return;
-    }
-
-    // SW is controlling this page — it should have handled the request
-    // If we're still seeing this shell, the SW didn't intercept. Reload once more.
-    status.textContent = "Ready";
-  } catch (err) {
-    status.textContent = "Error: " + err.message;
-    console.error("SW registration failed:", err);
-  }
+async function start() {
+	if (!("serviceWorker" in navigator)) {
+		show(isSecureContext
+			? "This browser does not support Service Workers."
+			: "Service Workers need HTTPS or localhost. Open this page at http://localhost:" + location.port + ".");
+		return;
+	}
+	// Read before the worker can claim the page: it controls this page only if
+	// it was asked for it and did not answer
+	if (navigator.serviceWorker.controller) {
+		show("The app did not respond to " + location.pathname + ".");
+		return;
+	}
+	const registration = await navigator.serviceWorker.register("/sw.js");
+	const worker = registration.installing || registration.waiting || registration.active;
+	await new Promise((resolve, reject) => {
+		const check = () => {
+			if (worker.state === "activated") resolve();
+			if (worker.state === "redundant") reject(new Error("it could not be installed. See the console of the worker."));
+		};
+		worker.addEventListener("statechange", check);
+		check();
+	});
+	// Not again, or a browser set to bypass the worker would reload forever
+	if (sessionStorage.getItem(RELOADED)) {
+		sessionStorage.removeItem(RELOADED);
+		show("The Service Worker is running, but the browser does not use it for this page.");
+		return;
+	}
+	sessionStorage.setItem(RELOADED, "1");
+	location.reload();
 }
 
-// Live reload via SSE
-function connectSSE() {
-  const evtSource = new EventSource("/__shovel/events");
-  evtSource.addEventListener("reload", async () => {
-    status.textContent = "Reloading Service Worker...";
-    const reg = await navigator.serviceWorker.getRegistration();
-    if (reg) {
-      await reg.update();
-      // Wait for the new SW to activate
-      const newSW = reg.installing || reg.waiting;
-      if (newSW) {
-        await new Promise((resolve) => {
-          newSW.addEventListener("statechange", () => {
-            if (newSW.state === "activated") resolve();
-          });
-        });
-      }
-    }
-    location.reload();
-  });
-  evtSource.onerror = () => {
-    evtSource.close();
-    // Reconnect after a delay
-    setTimeout(connectSSE, 2000);
-  };
-}
-
-registerAndActivate();
-connectSSE();
+start().catch((error) => {
+	console.error(error);
+	show("The Service Worker did not start: " + error.message);
+});
 </script>
 </body>
 </html>`;
+
+// ============================================================================
+// REQUESTS
+// ============================================================================
+
+/**
+ * Whether a request's Host names this machine.
+ *
+ * Any website can point a DNS name of its own at a developer's machine and
+ * then read responses as its own origin. It cannot do that with an IP address
+ * or with localhost.
+ */
+function isAllowedHost(header: string | undefined, host: string): boolean {
+	if (!header) return false;
+	let hostname;
+	try {
+		({hostname} = new URL(`http://${header}`));
+	} catch (error) {
+		logger.debug("Invalid Host header: {error}", {error});
+		return false;
+	}
+	return (
+		hostname === "localhost" ||
+		hostname.endsWith(".localhost") ||
+		hostname === host.toLowerCase() ||
+		isIP(hostname.replace(/^\[|\]$/g, "")) !== 0
+	);
+}
+
+/** The decoded path of a request, or null if it is malformed */
+function getPathname(req: IncomingMessage): string | null {
+	try {
+		const path = decodeURIComponent((req.url ?? "/").split("?", 1)[0]);
+		return path.startsWith("/") && !path.includes("\0") ? path : null;
+	} catch (error) {
+		logger.debug("Invalid request path: {error}", {error});
+		return null;
+	}
+}
+
+/** Read a file inside `root`. Returns null if there is none at that path. */
+async function readPublicFile(
+	root: string,
+	pathname: string,
+): Promise<Buffer | null> {
+	try {
+		// Compare real paths, so neither ".." nor a symlink can leave the root
+		const realRoot = await realpath(root);
+		const file = await realpath(join(realRoot, pathname));
+		if (!file.startsWith(realRoot + sep)) return null;
+		return await readFile(file);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code ?? "";
+		if (["ENOENT", "ENOTDIR", "EISDIR", "ENAMETOOLONG"].includes(code)) {
+			return null;
+		}
+		throw error;
+	}
+}
+
+function isPageLoad(req: IncomingMessage): boolean {
+	const mode = req.headers["sec-fetch-mode"];
+	return mode
+		? mode === "navigate"
+		: !!req.headers.accept?.includes("text/html");
+}
+
+function getBaseURL(host: string, port: number): string {
+	if (host === "0.0.0.0" || host === "::") host = "localhost";
+	return `http://${isIP(host) === 6 ? `[${host}]` : host}:${port}`;
 }
 
 /**
@@ -160,119 +228,125 @@ export async function createWebDevServer(
 ): Promise<DevServer> {
 	const {port, host, workerPath} = options;
 
-	// Derive public assets directory from worker path
-	// workerPath is e.g. dist/server/worker.js → outDir is dist → public is dist/public
-	const outDir = dirname(dirname(workerPath));
-	const publicDir = join(outDir, "public");
+	// workerPath is e.g. dist/server/worker.js → public is dist/public
+	const publicDir = join(dirname(dirname(workerPath)), "public");
 
-	// SSE clients for live reload
-	const sseClients = new Set<ServerResponse>();
+	// Kept in memory because a failed rebuild deletes the file, and the last
+	// good build should stay available until there is a new one
+	let script: Buffer;
+	let buildID: string;
+	const load = async (path: string) => {
+		script = await readFile(path);
+		buildID = createHash("sha256").update(script).digest("hex").slice(0, 16);
+	};
+	await load(workerPath);
 
-	let currentWorkerPath = workerPath;
+	const clients = new Set<ServerResponse>();
+	const sendBuild = (client: ServerResponse) => {
+		client.write(`event: build\ndata: ${buildID}\n\n`);
+	};
 
-	const server = createServer(
-		async (req: IncomingMessage, res: ServerResponse) => {
-			const url = new URL(req.url || "/", `http://${host}:${port}`);
-			const pathname = url.pathname;
+	async function handle(
+		req: IncomingMessage,
+		res: ServerResponse,
+	): Promise<void> {
+		const send = (status: number, type: string, body: string | Buffer) => {
+			res.writeHead(status, {
+				"Content-Type": type,
+				"Content-Length": Buffer.byteLength(body),
+				// Names without a hash can change between builds
+				"Cache-Control": "no-cache",
+			});
+			res.end(req.method === "HEAD" ? undefined : body);
+		};
 
-			try {
-				// Serve the Service Worker bundle
-				if (pathname === "/sw.js") {
-					const content = await readFile(currentWorkerPath, "utf-8");
-					res.writeHead(200, {
-						"Content-Type": "application/javascript",
-						"Cache-Control": "no-cache",
-						"Service-Worker-Allowed": "/",
-					});
-					res.end(content);
-					return;
-				}
+		if (!isAllowedHost(req.headers.host, host)) {
+			send(
+				403,
+				"text/plain",
+				"Forbidden host. Use localhost, an IP address, or the name given with --host.",
+			);
+			return;
+		}
+		if (req.method !== "GET" && req.method !== "HEAD") {
+			send(405, "text/plain", "Method Not Allowed");
+			return;
+		}
+		const pathname = getPathname(req);
+		if (pathname === null) {
+			send(400, "text/plain", "Bad Request");
+			return;
+		}
 
-				// SSE endpoint for live reload
-				if (pathname === "/__shovel/events") {
-					res.writeHead(200, {
-						"Content-Type": "text/event-stream",
-						"Cache-Control": "no-cache",
-						Connection: "keep-alive",
-						"Access-Control-Allow-Origin": "*",
-					});
-					res.write(":\n\n"); // SSE comment to keep connection alive
-					sseClients.add(res);
-					req.on("close", () => {
-						sseClients.delete(res);
-					});
-					return;
-				}
-
-				// Serve static assets from dist/public/
-				if (pathname.startsWith("/static/")) {
-					const filePath = join(publicDir, pathname);
-					try {
-						const fileStat = await stat(filePath);
-						if (fileStat.isFile()) {
-							const content = await readFile(filePath);
-							res.writeHead(200, {
-								"Content-Type": getMimeType(filePath),
-								"Cache-Control": "public, max-age=31536000, immutable",
-							});
-							res.end(content);
-							return;
-						}
-					} catch (e) {
-						logger.debug("Static file not found: {path}", {
-							path: filePath,
-							error: e,
-						});
-					}
-
-					res.writeHead(404, {"Content-Type": "text/plain"});
-					res.end("Not Found");
-					return;
-				}
-
-				// Everything else → HTML shell
-				const html = getHTMLShell(port);
-				res.writeHead(200, {
-					"Content-Type": "text/html",
-					"Cache-Control": "no-cache",
-				});
-				res.end(html);
-			} catch (err) {
-				logger.error("Dev server error: {error}", {error: err});
-				res.writeHead(500, {"Content-Type": "text/plain"});
-				res.end("Internal Server Error");
+		if (pathname === "/sw.js") {
+			send(200, "text/javascript", script);
+			return;
+		}
+		if (pathname === "/__shovel/client.js") {
+			send(200, "text/javascript", CLIENT_SCRIPT);
+			return;
+		}
+		if (pathname === "/__shovel/events") {
+			res.writeHead(200, {
+				"Content-Type": "text/event-stream",
+				"Cache-Control": "no-cache",
+			});
+			if (req.method === "HEAD") {
+				res.end();
+				return;
 			}
-		},
-	);
+			clients.add(res);
+			res.on("close", () => clients.delete(res));
+			sendBuild(res);
+			return;
+		}
 
-	await new Promise<void>((resolve) => {
-		server.listen(port, host, () => resolve());
+		const file = await readPublicFile(publicDir, pathname);
+		if (file) {
+			const type = mime.getType(pathname) ?? "application/octet-stream";
+			send(200, type, file);
+		} else if (isPageLoad(req)) {
+			send(200, "text/html", SHELL);
+		} else {
+			// Not the shell: the worker would store it as if it were the asset
+			send(404, "text/plain", "Not Found");
+		}
+	}
+
+	const server = createServer((req, res) => {
+		handle(req, res).catch((error) => {
+			logger.error("Dev server error: {error}", {error});
+			if (!res.headersSent) {
+				res.writeHead(500, {"Content-Type": "text/plain"});
+			}
+			res.end("Internal Server Error");
+		});
 	});
 
-	const serverUrl = `http://${host}:${port}`;
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(port, host, () => {
+			server.off("error", reject);
+			resolve();
+		});
+	});
 
 	return {
-		url: serverUrl,
+		// The port is not the requested one if that was 0
+		url: getBaseURL(host, (server.address() as AddressInfo).port),
 
 		async reload(newWorkerPath: string) {
-			currentWorkerPath = newWorkerPath;
-
-			// Notify all SSE clients to reload
-			for (const client of sseClients) {
-				client.write("event: reload\ndata: {}\n\n");
-			}
+			await load(newWorkerPath);
+			for (const client of clients) sendBuild(client);
 		},
 
 		async close() {
-			// Close all SSE connections
-			for (const client of sseClients) {
-				client.end();
-			}
-			sseClients.clear();
-
-			await new Promise<void>((resolve, reject) => {
-				server.close((err) => (err ? reject(err) : resolve()));
+			const closed = new Promise<void>((resolve, reject) => {
+				server.close((error) => (error ? reject(error) : resolve()));
 			});
+			// close() alone waits for browsers to drop their connections
+			server.closeAllConnections();
+			await closed;
 		},
 	};
 }

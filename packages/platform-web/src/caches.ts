@@ -1,93 +1,155 @@
 /**
- * Web Native Cache
- *
- * Wrapper around the browser's native Cache API for use with the factory pattern.
+ * Caches backed by the browser's own Cache API.
  */
 
-/**
- * Store reference to the ORIGINAL native caches object before ServiceWorkerGlobals
- * overwrites it. This is captured at module load time.
- *
- * This is critical because ServiceWorkerGlobals.install() replaces globalThis.caches
- * with CustomCacheStorage. If we used globalThis.caches directly in #getCache(),
- * we'd get infinite recursion: CustomCacheStorage.open() -> WebNativeCache ->
- * #getCache() -> CustomCacheStorage.open() -> ...
- */
-const nativeCaches: CacheStorage | undefined = globalThis.caches;
+import {CustomCacheStorage, type CacheFactory} from "@b9g/cache";
+import {isAssetCacheName} from "./internal/asset-cache.js";
+import {natives} from "./internal/natives.js";
 
 /**
- * WebNativeCache - Wrapper around the browser's native Cache API.
- * This allows the native cache to be used with the factory pattern.
+ * A named cache in the browser's CacheStorage.
  *
- * Note: This must only be used in a browser Service Worker context where
- * globalThis.caches is available.
+ * It uses the CacheStorage captured before Shovel replaces `self.caches`:
+ * the replacement opens caches through this class.
  */
 export class WebNativeCache implements Cache {
 	#name: string;
-	#cachePromise: Promise<Cache> | null;
+	#cache: Promise<Cache> | null;
 
 	constructor(name: string, _options?: Record<string, unknown>) {
 		this.#name = name;
-		this.#cachePromise = null;
+		this.#cache = null;
 	}
 
-	#getCache(): Promise<Cache> {
-		if (!this.#cachePromise) {
-			if (!nativeCaches) {
-				throw new Error("Browser caches API not available in this context");
-			}
-			// Use the captured native caches reference, not globalThis.caches
-			// which may have been overwritten by ServiceWorkerGlobals
-			this.#cachePromise = nativeCaches.open(this.#name);
+	#open(): Promise<Cache> {
+		if (!natives.caches) {
+			return Promise.reject(
+				new DOMException("The Cache API is not available", "NotSupportedError"),
+			);
 		}
-		return this.#cachePromise;
+		if (!this.#cache) {
+			this.#cache = natives.caches.open(this.#name);
+			// Do not keep a failure: a full disk can have space again later
+			this.#cache.catch(() => {
+				this.#cache = null;
+			});
+		}
+		return this.#cache;
 	}
 
 	async add(request: RequestInfo | URL): Promise<void> {
-		const cache = await this.#getCache();
-		return cache.add(request);
+		await this.addAll([request]);
 	}
 
-	async addAll(requests: RequestInfo[]): Promise<void> {
-		const cache = await this.#getCache();
-		return cache.addAll(requests);
+	/**
+	 * Uses the global fetch rather than the native addAll(), so that a relative
+	 * URL is answered by the app, as on other platforms. Nothing is stored
+	 * unless every request succeeds.
+	 */
+	async addAll(requests: Iterable<RequestInfo | URL>): Promise<void> {
+		const cache = await this.#open();
+		const entries = await Promise.all(
+			[...requests].map(async (request) => {
+				const response = await fetch(request);
+				if (!response.ok) {
+					const url = request instanceof Request ? request.url : request;
+					throw new TypeError(
+						`Could not cache ${url}: ${response.status} ${response.statusText}`,
+					);
+				}
+				return [request, response] as const;
+			}),
+		);
+		for (const [request, response] of entries) {
+			await cache.put(request, response);
+		}
 	}
 
 	async delete(
 		request: RequestInfo | URL,
 		options?: CacheQueryOptions,
 	): Promise<boolean> {
-		const cache = await this.#getCache();
-		return cache.delete(request, options);
+		return (await this.#open()).delete(request, options);
 	}
 
 	async keys(
 		request?: RequestInfo | URL,
 		options?: CacheQueryOptions,
 	): Promise<readonly Request[]> {
-		const cache = await this.#getCache();
-		return cache.keys(request, options);
+		return (await this.#open()).keys(request, options);
 	}
 
 	async match(
 		request: RequestInfo | URL,
 		options?: CacheQueryOptions,
 	): Promise<Response | undefined> {
-		const cache = await this.#getCache();
-		return cache.match(request, options);
+		return (await this.#open()).match(request, options);
 	}
 
 	async matchAll(
 		request?: RequestInfo | URL,
 		options?: CacheQueryOptions,
 	): Promise<readonly Response[]> {
-		const cache = await this.#getCache();
-		return cache.matchAll(request, options);
+		return (await this.#open()).matchAll(request, options);
 	}
 
 	async put(request: RequestInfo | URL, response: Response): Promise<void> {
-		const cache = await this.#getCache();
-		return cache.put(request, response);
+		return (await this.#open()).put(request, response);
+	}
+}
+
+/**
+ * `self.caches` in a browser Service Worker.
+ *
+ * CustomCacheStorage only knows the caches opened since the worker started,
+ * and the browser stops and restarts a worker all the time. This also looks at
+ * the caches the browser has kept, so that for example an activate handler can
+ * delete those of an earlier version. Shovel's own asset caches are hidden, or
+ * such a handler would delete them too.
+ */
+export class WebCacheStorage extends CustomCacheStorage {
+	constructor(factory: CacheFactory) {
+		super(factory);
+	}
+
+	async #nativeNames(): Promise<string[]> {
+		const names = (await natives.caches?.keys()) ?? [];
+		return names.filter((name) => !isAssetCacheName(name));
+	}
+
+	override async match(
+		request: RequestInfo | URL,
+		options?: MultiCacheQueryOptions,
+	): Promise<Response | undefined> {
+		const {cacheName, ...query} = options ?? {};
+		if (cacheName !== undefined) {
+			if (!(await this.has(cacheName))) return undefined;
+			return (await this.open(cacheName)).match(request, query);
+		}
+		const response = await super.match(request as Request, query);
+		if (response) return response;
+		for (const name of await this.#nativeNames()) {
+			const cache = await natives.caches!.open(name);
+			const found = await cache.match(request, query);
+			if (found) return found;
+		}
+		return undefined;
+	}
+
+	override async has(name: string): Promise<boolean> {
+		return (await this.keys()).includes(name);
+	}
+
+	override async delete(name: string): Promise<boolean> {
+		const opened = await super.delete(name);
+		const stored =
+			!isAssetCacheName(name) && (await natives.caches?.delete(name));
+		return opened || !!stored;
+	}
+
+	override async keys(): Promise<string[]> {
+		const names = [...(await this.#nativeNames()), ...(await super.keys())];
+		return [...new Set(names)];
 	}
 }
 
