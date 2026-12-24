@@ -120,6 +120,19 @@ test("cloudflare websocket - upgrade, subscribe, echo, and close", async () => {
 		expect(unauthorized.status).toBe(401);
 		await unauthorized.text();
 
+		// So does a page on another origin, but not one on the server's own
+		const crossOrigin = await mf.dispatchFetch(new URL("/ws", baseURL), {
+			headers: {Upgrade: "websocket", Origin: "https://evil.test"},
+		});
+		expect(crossOrigin.status).toBe(403);
+		await crossOrigin.text();
+		const sameOrigin = await mf.dispatchFetch(new URL("/ws", baseURL), {
+			headers: {Upgrade: "websocket", Origin: new URL(baseURL).origin},
+		});
+		expect(sameOrigin.status).toBe(101);
+		sameOrigin.webSocket.accept();
+		sameOrigin.webSocket.close(1000);
+
 		// And the same path over plain HTTP returns the handler's response.
 		const fallback = await fetch(new URL("/no-upgrade", baseURL));
 		expect(fallback.status).toBe(200);

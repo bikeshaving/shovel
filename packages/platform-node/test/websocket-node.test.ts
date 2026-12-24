@@ -336,6 +336,23 @@ test("a Response from upgradeWebSocket's promise rejects the handshake", async (
 	expect(events).toEqual([]);
 }, 5000);
 
+test("only a page on the server's own origin can connect by default", async () => {
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => event.upgradeWebSocket());
+	});
+	const handshake = (origin: string) =>
+		new Promise<string>((resolve) => {
+			const ws = new WebSocket(url, {origin});
+			ws.once("open", () => {
+				ws.close();
+				resolve("open");
+			});
+			ws.once("error", (error) => resolve(error.message));
+		});
+	expect(await handshake("https://evil.test")).toContain("403");
+	expect(await handshake(url.replace("ws:", "http:"))).toBe("open");
+}, 5000);
+
 test("a thrown HTTPError from upgradeWebSocket's promise keeps its status", async () => {
 	const url = await startServer(() => {
 		addShovelListener("fetch", (event: any) => {

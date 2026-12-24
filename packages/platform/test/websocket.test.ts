@@ -1,4 +1,4 @@
-import {test, expect, beforeEach} from "bun:test";
+import {test, expect, beforeEach, describe} from "bun:test";
 import {
 	ShovelServiceWorkerRegistration,
 	ServiceWorkerGlobals,
@@ -176,6 +176,117 @@ test("isWebSocketUpgradeRequest tokenises the Upgrade header and requires GET", 
 	expect(isWebSocketUpgradeRequest(req("h2c"))).toBe(false);
 	expect(isWebSocketUpgradeRequest(req(null))).toBe(false);
 	expect(isWebSocketUpgradeRequest(req("websocket", "HEAD"))).toBe(false);
+});
+
+describe("upgradeWebSocket checks Origin", () => {
+	const cases: Array<
+		[
+			name: string,
+			url: string,
+			origin: string | null,
+			allowed: any,
+			ok: boolean,
+		]
+	> = [
+		["no Origin header", "http://a.test/ws", null, undefined, true],
+		["same origin", "http://a.test:80/ws", "http://a.test", undefined, true],
+		[
+			"same origin with a port",
+			"http://a.test:81/",
+			"http://a.test:81",
+			undefined,
+			true,
+		],
+		[
+			"https page behind a TLS proxy",
+			"http://a.test/",
+			"https://a.test",
+			undefined,
+			true,
+		],
+		[
+			"http page to an https server",
+			"https://a.test/",
+			"http://a.test",
+			undefined,
+			false,
+		],
+		["another site", "http://a.test/", "https://evil.test", undefined, false],
+		["a subdomain", "http://a.test/", "http://b.a.test", undefined, false],
+		["another port", "http://a.test:81/", "http://a.test:82", undefined, false],
+		["an opaque origin", "http://a.test/", "null", undefined, false],
+		[
+			"a malformed origin",
+			"http://a.test/",
+			"http://a.test, http://evil.test",
+			undefined,
+			false,
+		],
+		[
+			"a listed string",
+			"http://a.test/",
+			"https://b.test",
+			"https://b.test",
+			true,
+		],
+		[
+			"a listed array entry",
+			"http://a.test/",
+			"https://b.test",
+			["https://c.test", "https://b.test"],
+			true,
+		],
+		[
+			"same origin when others are listed",
+			"http://a.test/",
+			"http://a.test",
+			["https://b.test"],
+			true,
+		],
+		[
+			"an unlisted origin",
+			"http://a.test/",
+			"https://evil.test",
+			["https://b.test"],
+			false,
+		],
+		[
+			"a prefix of a listed string",
+			"http://a.test/",
+			"https://b.tes",
+			"https://b.test",
+			false,
+		],
+		[
+			"another custom-scheme origin",
+			"http://a.test/",
+			"x-app://evil",
+			["x-app://mine"],
+			false,
+		],
+		["any origin", "http://a.test/", "https://evil.test", "*", true],
+	];
+	test.each(cases)("%s", async (_name, url, origin, allowed, ok) => {
+		const registration = await setupScope();
+		const {relay} = createMockRelay();
+		addShovelListener("fetch", (event: any) => {
+			event.upgradeWebSocket(Promise.resolve({origin: allowed}));
+		});
+		const headers: Record<string, string> = {Upgrade: "websocket"};
+		if (origin !== null) headers.Origin = origin;
+		const {event, response} = await dispatchFetchEvent(
+			registration,
+			new Request(url, {headers}),
+			{wsRelay: relay},
+		);
+		if (ok) {
+			expect(response).toBeNull();
+			expect(event[kGetUpgradeResult]()).not.toBeNull();
+		} else {
+			expect(response!.status).toBe(403);
+			expect(event[kGetUpgradeResult]()).toBeNull();
+		}
+	});
 });
 
 test("upgradeWebSocket can't follow respondWith, or be called twice", async () => {

@@ -119,6 +119,17 @@ declare global {
 		 * documents. A connection whose state doesn't fit is closed with 1011.
 		 */
 		data?: Data;
+		/**
+		 * Other origins whose pages may open this connection, written as
+		 * browsers send them (`"https://app.example.com"`, with no trailing
+		 * slash), or `"*"` for any. Pages on the server's own origin, and
+		 * clients that send no `Origin` header, are always allowed. Everything
+		 * else gets a 403.
+		 *
+		 * With `"*"`, any site can open a socket that carries your visitors'
+		 * cookies, so use it only when cookies don't identify the user.
+		 */
+		origin?: string | string[];
 	}
 
 	/**
@@ -196,7 +207,7 @@ declare global {
 		 * synchronous part of the handler, and it takes a promise so the
 		 * decision can wait on async work such as authentication.
 		 *
-		 * - `undefined` or `{data}` (or a promise of one) accepts the upgrade,
+		 * - `undefined` or `{data, origin}` (or a promise of one) accepts the upgrade,
 		 *   and the connection dispatches `websocketopen` once its socket is
 		 *   live.
 		 * - A Response (or a promise of one) rejects the upgrade and is sent
@@ -207,15 +218,14 @@ declare global {
 		 * On a request that isn't a WebSocket handshake (a GET with
 		 * `Upgrade: websocket`), it responds 426 Upgrade Required instead.
 		 *
-		 * Browsers let any site open a WebSocket to your server, and send your
-		 * cookies with it. When cookies identify the user, check where the
-		 * request came from before accepting:
+		 * Browsers let any site open a WebSocket to your server, and can send
+		 * your cookies with it, so an upgrade from a page on another origin is
+		 * answered with 403 unless `origin` allows it. The server's own origin
+		 * is taken from the request's URL, so a proxy in front has to pass the
+		 * `Host` header through, or the public origin has to be listed.
 		 *
 		 * @example
-		 * if (event.request.headers.get("Origin") !== "https://example.com") {
-		 *   event.respondWith(new Response("Forbidden", {status: 403}));
-		 *   return;
-		 * }
+		 * event.upgradeWebSocket({origin: "https://app.example.com"});
 		 */
 		upgradeWebSocket(
 			init?:

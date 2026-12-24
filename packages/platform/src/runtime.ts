@@ -903,6 +903,35 @@ export function isWebSocketUpgradeRequest(request: Request): boolean {
 }
 
 /**
+ * Whether an upgrade request may proceed given its `Origin` header. Browsers
+ * always send one on a WebSocket handshake, and don't apply CORS to it, so
+ * this is what stops another site from opening a socket with a visitor's
+ * cookies. A request without the header isn't from a browser, and is allowed.
+ */
+function isUpgradeOriginAllowed(
+	request: Request,
+	allowed: string | string[] | undefined,
+): boolean {
+	const origin = request.headers.get("origin");
+	if (origin === null || allowed === "*") return true;
+	// Exact strings rather than parsed URLs: URL.origin is "null" for every
+	// scheme like capacitor:// or chrome-extension://, so parsing would make
+	// them all equal.
+	if (
+		typeof allowed === "string" ? allowed === origin : allowed?.includes(origin)
+	) {
+		return true;
+	}
+
+	const url = new URL(request.url);
+	if (url.origin === origin) return true;
+	// Behind a proxy that terminates TLS the server sees http: while the page
+	// is on https:. Only that direction: an http: page is never same-origin
+	// with a request known to be https:.
+	return url.protocol === "http:" && origin === `https://${url.host}`;
+}
+
+/**
  * Shovel's FetchEvent implementation.
  *
  * Platforms can subclass this to add platform-specific properties (e.g., env bindings).
@@ -1027,9 +1056,22 @@ export class ShovelFetchEvent
 				(value === null || typeof value !== "object")
 			) {
 				throw new TypeError(
-					"upgradeWebSocket() accepts undefined, {data}, or a Response " +
+					"upgradeWebSocket() accepts undefined, {data, origin}, or a Response " +
 						`(or a promise of one), not ${value === null ? "null" : typeof value}`,
 				);
+			}
+			if (!isUpgradeOriginAllowed(this.request, value?.origin)) {
+				getLogger(["shovel", "platform"]).warn(
+					"Rejected a cross-origin WebSocket upgrade from {origin} to {url}. " +
+						"To allow it, list it in the `origin` option of upgradeWebSocket().",
+					{
+						origin: this.request.headers.get("origin"),
+						url: this.request.url,
+					},
+				);
+				return new Response("Cross-origin WebSocket upgrade not allowed", {
+					status: 403,
+				});
 			}
 			const connection = new ShovelWebSocketConnection({
 				id: crypto.randomUUID(),

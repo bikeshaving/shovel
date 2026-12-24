@@ -133,8 +133,9 @@ const HANDSHAKE = {
 /** Send a handshake the server rejects; returns the HTTP response. */
 async function rejectedHandshake(
 	url: string,
+	headers: Record<string, string> = {},
 ): Promise<{status: number; body: string}> {
-	const response = await fetch(url, {headers: HANDSHAKE});
+	const response = await fetch(url, {headers: {...HANDSHAKE, ...headers}});
 	return {status: response.status, body: await response.text()};
 }
 
@@ -176,6 +177,26 @@ async function abortHandshake(port: number, path: string, ms: number) {
 
 /** Tests shared by both supervisors. */
 function sharedTests(server: () => {base: string; port: number}) {
+	test("only a page on the server's own origin can connect by default", async () => {
+		const {base} = server();
+		const {status} = await rejectedHandshake(`${base}/ws?tag=evil`, {
+			Origin: "https://evil.test",
+		});
+		expect(status).toBe(403);
+		expect((await events(base)).filter((e) => e.includes("evil"))).toEqual([]);
+
+		const ws = new WebSocket(`${base.replace("http", "ws")}/ws?tag=own`, {
+			headers: {Origin: base},
+		} as any);
+		await new Promise((resolve, reject) => {
+			ws.addEventListener("open", resolve, {once: true});
+			ws.addEventListener("error", reject, {once: true});
+		});
+		const done = closed(ws);
+		ws.close();
+		await done;
+	});
+
 	test("websocketopen comes first, and messages wait for its async work", async () => {
 		const {base} = server();
 		const ws = await connect(`${base.replace("http", "ws")}/ws?tag=order`);
