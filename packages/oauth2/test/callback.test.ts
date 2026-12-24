@@ -1,6 +1,7 @@
-import {describe, test, expect, beforeEach, afterEach} from "bun:test";
 import {RequestCookieStore} from "@b9g/platform/runtime";
-import {configure, reset, type LogRecord} from "@logtape/logtape";
+import {configure, type LogRecord, reset} from "@logtape/logtape";
+import {afterEach, beforeEach, describe, expect, test} from "bun:test";
+
 import {OAuth2Client} from "../src/index.js";
 import {handleCallback} from "../src/middleware.js";
 
@@ -18,7 +19,7 @@ afterEach(() => {
 	}
 });
 
-function setCookieStore(store: RequestCookieStore) {
+function setCookieStore(store: RequestCookieStore): void {
 	Object.defineProperty(self, "cookieStore", {
 		value: store,
 		writable: true,
@@ -31,6 +32,7 @@ describe("startAuthorization", () => {
 		const client = new OAuth2Client({
 			authorizationEndpoint: "https://provider.test/authorize",
 			tokenEndpoint: "https://provider.test/token",
+			// eslint-disable-next-line acrocase/acrocase -- public option name
 			clientID: "client",
 			redirectURI: "https://app.test/callback",
 		});
@@ -71,12 +73,13 @@ describe("handleCallback", () => {
 	const client = new OAuth2Client({
 		authorizationEndpoint: "https://idp.test/authorize",
 		tokenEndpoint: "https://idp.test/token",
+		// eslint-disable-next-line acrocase/acrocase -- public option name
 		clientID: "client",
 		clientSecret: "client-secret",
 		redirectURI: "https://app.test/callback",
 	});
 
-	function callbackRequest(query: string) {
+	function callbackRequest(query: string): Request {
 		const request = new Request(`https://app.test/callback?${query}`, {
 			headers: {cookie: "oauth_state=STATE; oauth_verifier=VERIFIER"},
 		});

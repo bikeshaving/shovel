@@ -1,4 +1,5 @@
-import {test, expect, describe} from "bun:test";
+import {describe, expect, test} from "bun:test";
+
 import {Router} from "../src/index.js";
 import {trailingSlash} from "../src/middleware.js";
 

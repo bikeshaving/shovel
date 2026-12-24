@@ -7,6 +7,7 @@ declare module "node:sqlite" {
 		all(...params: any[]): any[];
 		run(...params: any[]): {changes: number | bigint};
 	}
+
 	export class DatabaseSync {
 		constructor(path: string);
 		exec(sql: string): void;

@@ -1,15 +1,15 @@
 /**
- * Shared types and enums for the IndexedDB implementation.
+ * Shared types and constants for the IndexedDB implementation.
  */
 
 /** Key types in IndexedDB sort order */
-export const enum KeyType {
-	Number = 0x10,
-	Date = 0x20,
-	String = 0x30,
-	Binary = 0x40,
-	Array = 0x50,
-}
+export const KeyType = {
+	Number: 0x10,
+	Date: 0x20,
+	String: 0x30,
+	Binary: 0x40,
+	Array: 0x50,
+} as const;
 
 /** Cursor direction */
 export type CursorDirection = "next" | "nextunique" | "prev" | "prevunique";

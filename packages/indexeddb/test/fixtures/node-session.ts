@@ -8,12 +8,9 @@ import {SQLiteBackend} from "../../src/sqlite.js";
 
 const directory = process.argv[2];
 
-function request<T>(req: {
-	result: T;
-	onsuccess: any;
-	onerror: any;
-	error: any;
-}) {
+function request<T>(
+	req: {result: T; onsuccess: any; onerror: any; error: any},
+): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		req.onsuccess = () => resolve(req.result);
 		req.onerror = () => reject(req.error);

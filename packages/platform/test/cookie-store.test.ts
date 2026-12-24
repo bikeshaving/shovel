@@ -2,12 +2,15 @@
  * Cookie Store API Tests
  */
 
-import {describe, it, expect} from "bun:test";
+import {inspect} from "node:util";
+
+import {describe, expect, it} from "bun:test";
+
 import {
-	RequestCookieStore,
 	parseCookieHeader,
-	serializeCookie,
 	parseSetCookieHeader,
+	RequestCookieStore,
+	serializeCookie,
 } from "../src/runtime.js";
 
 describe("Cookie Parsing", () => {
@@ -35,10 +38,7 @@ describe("Cookie Parsing", () => {
 
 describe("Cookie Serialization", () => {
 	it("should serialize basic cookie", () => {
-		const header = serializeCookie({
-			name: "session",
-			value: "abc123",
-		});
+		const header = serializeCookie({name: "session", value: "abc123"});
 		expect(header).toContain("session=abc123");
 		expect(header).toContain("Path=/");
 		expect(header).toContain("SameSite=Strict");
@@ -75,10 +75,7 @@ describe("Cookie Serialization", () => {
 	});
 
 	it("should encode special characters", () => {
-		const header = serializeCookie({
-			name: "data",
-			value: "hello world",
-		});
+		const header = serializeCookie({name: "data", value: "hello world"});
 		expect(header).toContain("data=hello%20world");
 	});
 });
@@ -98,9 +95,8 @@ describe("Set-Cookie Parsing", () => {
 
 	it("should parse cookie with Expires", () => {
 		const expireDate = new Date(Date.now() + 3600000).toUTCString();
-		const cookie = parseSetCookieHeader(
-			`session=abc123; Expires=${expireDate}`,
-		);
+		const cookie =
+			parseSetCookieHeader(`session=abc123; Expires=${expireDate}`);
 		expect(cookie.expires).toBeGreaterThan(Date.now());
 	});
 
@@ -118,9 +114,7 @@ describe("RequestCookieStore", () => {
 
 	it("should parse cookies from request", async () => {
 		const request = new Request("https://example.com", {
-			headers: {
-				Cookie: "session=abc123; user=john",
-			},
+			headers: {Cookie: "session=abc123; user=john"},
 		});
 		const store = new RequestCookieStore(request);
 
@@ -133,9 +127,7 @@ describe("RequestCookieStore", () => {
 
 	it("should get all cookies", async () => {
 		const request = new Request("https://example.com", {
-			headers: {
-				Cookie: "a=1; b=2; c=3",
-			},
+			headers: {Cookie: "a=1; b=2; c=3"},
 		});
 		const store = new RequestCookieStore(request);
 
@@ -146,9 +138,7 @@ describe("RequestCookieStore", () => {
 
 	it("should filter cookies by name", async () => {
 		const request = new Request("https://example.com", {
-			headers: {
-				Cookie: "a=1; b=2; c=3",
-			},
+			headers: {Cookie: "a=1; b=2; c=3"},
 		});
 		const store = new RequestCookieStore(request);
 
@@ -185,9 +175,7 @@ describe("RequestCookieStore", () => {
 
 	it("should delete cookie", async () => {
 		const request = new Request("https://example.com", {
-			headers: {
-				Cookie: "session=abc123",
-			},
+			headers: {Cookie: "session=abc123"},
 		});
 		const store = new RequestCookieStore(request);
 
@@ -220,9 +208,7 @@ describe("RequestCookieStore", () => {
 
 	it("should generate delete Set-Cookie header", async () => {
 		const request = new Request("https://example.com", {
-			headers: {
-				Cookie: "session=abc123",
-			},
+			headers: {Cookie: "session=abc123"},
 		});
 		const store = new RequestCookieStore(request);
 
@@ -240,5 +226,15 @@ describe("RequestCookieStore", () => {
 		await expect(store.set("test", largeValue)).rejects.toThrow(
 			"Cookie name+value too large",
 		);
+	});
+
+	it("should not show cookie values when logged", async () => {
+		const store = new RequestCookieStore(
+			new Request("http://localhost/", {headers: {Cookie: "session=SECRET"}}),
+		);
+		await store.set("token", "SECRET");
+		expect(inspect({store}, {depth: 10})).not.toContain("SECRET");
+		expect(Bun.inspect({store}, {depth: 10})).not.toContain("SECRET");
+		expect({...store}).toEqual({onchange: null} as any);
 	});
 });

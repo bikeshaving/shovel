@@ -10,8 +10,8 @@
  * or reference it with /// <reference types="@b9g/platform/globals" />
  */
 
-import type {Logger} from "@logtape/logtape";
 import type {DirectoryStorage} from "@b9g/filesystem";
+import type {Logger} from "@logtape/logtape";
 
 declare global {
 	/**
@@ -29,10 +29,13 @@ declare global {
 	interface DatabaseUpgradeEvent {
 		/** The database being upgraded */
 		db: unknown;
+
 		/** Previous database version (0 if new) */
 		oldVersion: number;
+
 		/** Target version being opened */
 		newVersion: number;
+
 		/** Register a promise that must complete before open() resolves */
 		waitUntil(promise: Promise<unknown>): void;
 	}
@@ -56,10 +59,13 @@ declare global {
 			version: number,
 			onUpgrade?: (event: DatabaseUpgradeEvent) => void,
 		): Promise<unknown>;
+
 		/** Get an already-opened database (throws if not opened) */
 		get(name: string): unknown;
+
 		/** Close a specific database */
 		close(name: string): Promise<void>;
+
 		/** Close all databases */
 		closeAll(): Promise<void>;
 	}
@@ -119,6 +125,7 @@ declare global {
 		 * documents. A connection whose state doesn't fit is closed with 1011.
 		 */
 		data?: Data;
+
 		/**
 		 * Other origins whose pages may open this connection, written as
 		 * browsers send them (`"https://app.example.com"`, with no trailing
@@ -169,10 +176,13 @@ declare global {
 	interface WebSocketConnection<Data = unknown> {
 		/** Stable, runtime-assigned connection id. Persists across hibernation. */
 		readonly id: string;
+
 		/** The URL of the request that was upgraded. */
 		readonly url: string;
+
 		/** A copy of the `data` the upgrade was accepted with. */
 		readonly data: Data;
+
 		/**
 		 * Send a message on this connection.
 		 *
@@ -183,12 +193,14 @@ declare global {
 		 * for the client to acknowledge messages.
 		 */
 		send(data: string | ArrayBuffer): void;
+
 		/**
 		 * Close this connection. Throws an "InvalidAccessError" DOMException
 		 * for a code other than 1000-1003, 1007-1014 or 3000-4999, and a
 		 * "SyntaxError" DOMException for a reason over 123 bytes of UTF-8.
 		 */
 		close(code?: number, reason?: string): void;
+
 		/**
 		 * Subscribe this connection to a BroadcastChannel by name. Every
 		 * message posted on that channel, from any isolate, is sent on this
@@ -201,6 +213,7 @@ declare global {
 		 * could name a channel the app uses internally.
 		 */
 		subscribe(channel: string): void;
+
 		/** Remove a subscription. */
 		unsubscribe(channel: string): void;
 	}
@@ -240,9 +253,9 @@ declare global {
 		 */
 		upgradeWebSocket(
 			init?:
-				| WebSocketUpgradeInit
-				| Response
-				| Promise<WebSocketUpgradeInit | Response | undefined>,
+				WebSocketUpgradeInit |
+				Response |
+				Promise<WebSocketUpgradeInit | Response | undefined>,
 		): void;
 	}
 
@@ -276,6 +289,7 @@ declare global {
 	interface WebSocketMessageEvent<Data = unknown> extends ExtendableEvent {
 		/** The connection that sent this message. */
 		readonly source: WebSocketConnection<Data>;
+
 		/**
 		 * The message payload. On Node and Bun, a message over 16 MiB closes
 		 * the connection instead of being delivered.
@@ -295,10 +309,13 @@ declare global {
 	interface WebSocketCloseEvent<Data = unknown> extends ExtendableEvent {
 		/** The closed connection. Sending on it does nothing. */
 		readonly source: WebSocketConnection<Data>;
+
 		/** Close code, per RFC 6455. */
 		readonly code: number;
+
 		/** Close reason. */
 		readonly reason: string;
+
 		/** Whether the closing handshake completed cleanly. */
 		readonly wasClean: boolean;
 	}

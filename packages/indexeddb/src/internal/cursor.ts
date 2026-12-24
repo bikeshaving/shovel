@@ -6,27 +6,26 @@
  * value decoding, and event integration (continue/advance fire success events).
  */
 
-import type {IDBTransaction} from "./transaction.js";
-import {IDBRequest} from "./request.js";
-import {
-	encodeKey,
-	decodeKey,
-	validateKey,
-	compareKeys,
-	extractKeyFromValue,
-} from "./key.js";
+import type {IDBBackendCursor} from "./backend.js";
 import {
 	AbortError,
 	DataError,
 	InvalidStateError,
-	TransactionInactiveError,
 	ReadOnlyError,
+	TransactionInactiveError,
 } from "./errors.js";
-import type {IDBBackendCursor} from "./backend.js";
-import type {StoredValue} from "./types.js";
 import {
-	kActive,
+	compareKeys,
+	decodeKey,
+	encodeKey,
+	extractKeyFromValue,
+	validateKey,
+} from "./key.js";
+import {IDBRequest} from "./request.js";
+import {
 	kAborted,
+	kActive,
+	kCodec,
 	kDeleted,
 	kExecuteRequest,
 	kHoldOpen,
@@ -35,8 +34,9 @@ import {
 	kResolve,
 	kScheduleDeactivation,
 	kSetSource,
-	kCodec,
 } from "./symbols.js";
+import type {IDBTransaction} from "./transaction.js";
+import type {StoredValue} from "./types.js";
 
 /**
  * IDBCursor — iterates over records without values.
@@ -125,6 +125,11 @@ export class IDBCursor {
 	get request(): IDBRequest {
 		assertCursor(this);
 		return this._request;
+	}
+
+	/** True for key-only cursors (openKeyCursor), false for value cursors (openCursor) */
+	get _keyOnly(): boolean {
+		return true;
 	}
 
 	continue(key?: IDBValidKey): void {
@@ -300,19 +305,21 @@ export class IDBCursor {
 			if (cmp < 0) throw DataError("Key is before cursor's current key");
 			if (cmp === 0) {
 				const pkCmp = compareKeys(encodedPK, this._backendCursor.primaryKey);
-				if (pkCmp <= 0)
+				if (pkCmp <= 0) {
 					throw DataError(
 						"Primary key is not after cursor's current primary key",
 					);
+				}
 			}
 		} else {
 			if (cmp > 0) throw DataError("Key is after cursor's current key");
 			if (cmp === 0) {
 				const pkCmp = compareKeys(encodedPK, this._backendCursor.primaryKey);
-				if (pkCmp >= 0)
+				if (pkCmp >= 0) {
 					throw DataError(
 						"Primary key is not before cursor's current primary key",
 					);
+				}
 			}
 		}
 
@@ -374,11 +381,6 @@ export class IDBCursor {
 	/** Override in IDBCursorWithValue to snapshot the value */
 	_snapshotValue(): void {}
 	_clearValueSnapshot(): void {}
-
-	/** True for key-only cursors (openKeyCursor), false for value cursors (openCursor) */
-	get _keyOnly(): boolean {
-		return true;
-	}
 
 	delete(): IDBRequest {
 		// Spec order: transaction active → deleted → read-only → key-only → gotValue
@@ -513,8 +515,10 @@ export class IDBCursor {
  */
 export class IDBCursorWithValue extends IDBCursor {
 	_valueSnapshot!: StoredValue;
+
 	/** Whether _valueSnapshot is set; a stored value may itself be null */
 	_hasValueSnapshot!: boolean;
+
 	/** Cached decoded value — same object returned on repeated access */
 	_cachedValue: any;
 	_cachedValueSource!: StoredValue;
@@ -550,6 +554,10 @@ export class IDBCursorWithValue extends IDBCursor {
 		return this._cachedValue;
 	}
 
+	get _keyOnly(): boolean {
+		return false;
+	}
+
 	_snapshotValue(): void {
 		this._valueSnapshot = this._backendCursor.value;
 		this._hasValueSnapshot = true;
@@ -560,9 +568,5 @@ export class IDBCursorWithValue extends IDBCursor {
 		this._hasValueSnapshot = false;
 		this._cachedValue = undefined;
 		this._cachedValueSource = undefined;
-	}
-
-	get _keyOnly(): boolean {
-		return false;
 	}
 }

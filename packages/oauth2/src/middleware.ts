@@ -3,17 +3,18 @@
  * Includes OAuth2 integration and session management
  */
 
-import {
-	OAuth2Client,
-	OAuth2Tokens,
-	assertSessionSecret,
-	getSession,
-	type SessionOptions,
-} from "./index.js";
 import type {FunctionMiddleware} from "@b9g/router";
 import {getLogger} from "@logtape/logtape";
 
 const logger = getLogger(["shovel", "oauth2"]);
+
+import {
+	assertSessionSecret,
+	getSession,
+	type OAuth2Client,
+	type OAuth2Tokens,
+	type SessionOptions,
+} from "./index.js";
 
 // Augment RouteContext to include oauth2 property
 // Importing this module adds oauth2 tokens to context
@@ -80,9 +81,8 @@ export function handleCallback(
  * session's tokens to context.oauth2
  */
 export function requireAuth(
-	options: SessionOptions & {
-		onUnauthorized?: () => Response | Promise<Response>;
-	},
+	options: SessionOptions &
+		{onUnauthorized?: () => Response | Promise<Response>},
 ): FunctionMiddleware {
 	// Fail at startup rather than on the first request
 	assertSessionSecret(options);

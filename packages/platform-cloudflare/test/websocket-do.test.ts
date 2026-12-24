@@ -7,17 +7,16 @@
  * attachment size limit the way workerd does.
  */
 
-import {test, expect, mock, afterEach} from "bun:test";
 import {ShovelBroadcastChannel} from "@b9g/platform/runtime";
-import {initializeRuntime, createFetchHandler} from "../src/runtime.js";
+import {afterEach, expect, mock, test} from "bun:test";
+
+import {createFetchHandler, initializeRuntime} from "../src/runtime.js";
 
 // The registration the DO finds through _getRegistration(). Memoized, so
 // shared with any other test in this process that initializes the runtime.
-const registration = await initializeRuntime({
-	lifecycle: {stage: "activate"},
-	caches: {},
-	directories: {},
-} as any);
+const registration = await initializeRuntime(
+	{lifecycle: {stage: "activate"}, caches: {}, directories: {}} as any,
+);
 
 // Only importable inside workerd
 mock.module("cloudflare:workers", () => ({
@@ -47,6 +46,7 @@ class FakeSocket {
 		this.closed = null;
 		this.readyState = WebSocket.OPEN;
 	}
+
 	serializeAttachment(value: unknown): void {
 		const size = JSON.stringify(value).length;
 		if (size > ATTACHMENT_LIMIT) {
@@ -54,19 +54,24 @@ class FakeSocket {
 		}
 		this.attachment = structuredClone(value);
 	}
+
 	deserializeAttachment(): unknown {
 		return structuredClone(this.attachment);
 	}
+
 	send(data: unknown): void {
 		this.sent.push(data);
 	}
+
 	close(code: number, reason: string): void {
 		this.closed = {code, reason};
 		this.readyState = WebSocket.CLOSING;
 	}
 }
 
-function createDO(sockets: FakeSocket[] = []) {
+function createDO(
+	sockets: FakeSocket[] = [],
+): InstanceType<typeof ShovelWebSocketDO> {
 	const ctx = {
 		id: {toString: () => "do-test"},
 		getWebSockets: () => sockets,
@@ -114,6 +119,7 @@ async function upgrade(
 }
 
 const listeners: Array<[string, (event: any) => unknown]> = [];
+
 function listen(type: string, listener: (event: any) => unknown): void {
 	registration.addEventListener(type, listener as EventListener);
 	listeners.push([type, listener]);

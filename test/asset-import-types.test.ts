@@ -8,18 +8,19 @@
  *
  * These tests are skipped when that compiler is not installed.
  */
-import {test, expect, describe} from "bun:test";
 import {spawnSync} from "child_process";
 import {existsSync} from "fs";
 import {cp, mkdtemp, writeFile} from "fs/promises";
 import {tmpdir} from "os";
 import {join} from "path";
 
+import {describe, expect, test} from "bun:test";
+
 const fixtureDir = join(import.meta.dir, "fixtures", "asset-import-types");
 const tsc = join(fixtureDir, "node_modules", ".bin", "tsc");
 const hasTSC = existsSync(tsc);
 
-function runTSC(projectDir: string) {
+function runTSC(projectDir: string): {status: number | null; output: string} {
 	const result = spawnSync(
 		tsc,
 		["-p", join(projectDir, "tsconfig.json"), "--pretty", "false"],

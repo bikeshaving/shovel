@@ -6,12 +6,12 @@
  */
 
 import type {
+	CursorDirection,
+	DatabaseMeta,
 	EncodedKey,
+	IndexMeta,
 	KeyRangeSpec,
 	ObjectStoreMeta,
-	IndexMeta,
-	DatabaseMeta,
-	CursorDirection,
 	StoredRecord,
 	StoredValue,
 } from "./types.js";
@@ -22,10 +22,13 @@ import type {
 export interface IDBBackendCursor {
 	/** The current primary key */
 	readonly primaryKey: EncodedKey;
+
 	/** The current key (may differ from primaryKey for index cursors) */
 	readonly key: EncodedKey;
+
 	/** The current value */
 	readonly value: StoredValue;
+
 	/** Advance to the next position. Returns false if exhausted. */
 	continue(): boolean;
 }
@@ -110,10 +113,13 @@ export interface IDBBackendTransaction {
 
 	// Auto-increment
 	nextAutoIncrementKey(storeName: string): number;
+
 	/** Update the key generator if key > current generator value (spec §2.6.3) */
 	maybeUpdateKeyGenerator(storeName: string, key: number): void;
+
 	/** Get the current auto-increment counter for rollback on constraint error */
 	getAutoIncrementCurrent(storeName: string): number;
+
 	/** Restore auto-increment counter after constraint error rollback */
 	setAutoIncrementCurrent(storeName: string, value: number): void;
 
@@ -131,10 +137,13 @@ export interface IDBBackendConnection {
 		storeNames: string[],
 		mode: "readonly" | "readwrite" | "versionchange",
 	): IDBBackendTransaction;
+
 	/** Set the database version (used during versionchange transactions) */
 	setVersion(version: number): void;
+
 	/** Mark the current version as committed (visible to databases()) */
 	commitVersion(): void;
+
 	/** Release resources held by this connection */
 	close(): void;
 }
@@ -160,6 +169,7 @@ export interface IDBBackend {
 	open(name: string, version: number): Promise<IDBBackendConnection>;
 	deleteDatabase(name: string): void;
 	databases(): Array<{name: string; version: number}>;
+
 	/** Get the committed version of a single database (0 if not found). */
 	getVersion(name: string): number;
 	close(name: string): void;

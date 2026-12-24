@@ -5,19 +5,21 @@
  * cover the ws:upgrade / ws:open / ws:message / ws:close protocol end to end.
  */
 
-import {test, expect, describe, beforeAll, afterAll} from "bun:test";
 import * as FS from "fs";
 import * as HTTP from "node:http";
 import * as Net from "node:net";
 import * as OS from "os";
 import * as Path from "path";
 import {fileURLToPath} from "url";
-import * as ESBuild from "esbuild";
-import {ServiceWorkerPool} from "../packages/platform/src/index.js";
-import {attachNodePoolWebSocketHandler} from "../packages/platform-node/src/_websocket.js";
-import {createBunPoolWebSocketAdapter} from "../packages/platform-bun/src/_websocket.js";
+
 import {CustomCacheStorage} from "@b9g/cache";
 import {MemoryCache} from "@b9g/cache/memory";
+import {afterAll, beforeAll, describe, expect, test} from "bun:test";
+import * as ESBuild from "esbuild";
+
+import {createBunPoolWebSocketAdapter} from "../packages/platform-bun/src/_websocket.js";
+import {attachNodePoolWebSocketHandler} from "../packages/platform-node/src/_websocket.js";
+import {ServiceWorkerPool} from "../packages/platform/src/index.js";
 
 const root = Path.resolve(Path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -118,11 +120,11 @@ afterAll(() => {
 });
 
 async function createPool(): Promise<ServiceWorkerPool> {
-	const pool = new ServiceWorkerPool(
-		{workerCount: 1, requestTimeout: 5000, cwd: tempDir},
-		workerPath,
-		new CustomCacheStorage((name) => new MemoryCache(name)),
-	);
+	const pool = new ServiceWorkerPool({
+		workerCount: 1,
+		requestTimeout: 5000,
+		cwd: tempDir,
+	}, workerPath, new CustomCacheStorage((name) => new MemoryCache(name)));
 	await pool.init();
 	return pool;
 }
@@ -171,15 +173,17 @@ function closed(ws: WebSocket): Promise<void> {
 }
 
 /** Start a handshake on a raw socket and abandon it after `ms`. */
-async function abortHandshake(port: number, path: string, ms: number) {
+async function abortHandshake(
+	port: number,
+	path: string,
+	ms: number,
+): Promise<void> {
 	const socket = Net.connect(port, "127.0.0.1");
 	socket.on("error", () => {});
 	await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
 	socket.write(
 		`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n` +
-			Object.entries(HANDSHAKE)
-				.map(([k, v]) => `${k}: ${v}\r\n`)
-				.join("") +
+			Object.entries(HANDSHAKE).map(([k, v]) => `${k}: ${v}\r\n`).join("") +
 			"\r\n",
 	);
 	await sleep(ms);
@@ -187,19 +191,21 @@ async function abortHandshake(port: number, path: string, ms: number) {
 }
 
 /** Open a raw connection that never answers a close frame. */
-async function rawConnect(port: number, path: string) {
+async function rawConnect(
+	port: number,
+	path: string,
+): Promise<{socket: Net.Socket; send(text: string): void}> {
 	const socket = Net.connect(port, "127.0.0.1");
 	socket.on("error", () => {});
 	socket.write(
 		`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n` +
-			Object.entries(HANDSHAKE)
-				.map(([k, v]) => `${k}: ${v}\r\n`)
-				.join("") +
+			Object.entries(HANDSHAKE).map(([k, v]) => `${k}: ${v}\r\n`).join("") +
 			"\r\n",
 	);
 	await new Promise((resolve) => socket.once("data", resolve));
 	return {
 		socket,
+
 		/** Send a short text frame, masked with zeros. */
 		send(text: string) {
 			socket.write(
@@ -213,46 +219,58 @@ async function rawConnect(port: number, path: string) {
 }
 
 /** Tests shared by both supervisors. */
-function sharedTests(server: () => {base: string; port: number}) {
-	test("a client that stops reading is disconnected", async () => {
-		const {base, port} = server();
-		const client = await rawConnect(port, "/ws?tag=stalled");
-		client.send("flood");
-		client.socket.pause();
-		const deadline = Date.now() + 5000;
-		while (Date.now() < deadline) {
-			if ((await events(base)).includes("close stalled")) break;
-			await sleep(100);
-		}
-		expect(await events(base)).toContain("close stalled");
-		client.socket.destroy();
-	}, 10000);
+function sharedTests(server: () => {base: string; port: number}): void {
+	test(
+		"a client that stops reading is disconnected",
+		async () => {
+			const {base, port} = server();
+			const client = await rawConnect(port, "/ws?tag=stalled");
+			client.send("flood");
+			client.socket.pause();
+			const deadline = Date.now() + 5000;
+			while (Date.now() < deadline) {
+				if ((await events(base)).includes("close stalled")) break;
+				await sleep(100);
+			}
+			expect(await events(base)).toContain("close stalled");
+			client.socket.destroy();
+		},
+		10000,
+	);
 
-	test("a client the app closed is no longer heard", async () => {
-		const {base, port} = server();
-		const client = await rawConnect(port, "/ws?tag=banned");
-		client.send("ban");
-		client.send("spam");
-		await sleep(200);
-		client.send("more");
-		await sleep(200);
-		expect(
-			(await events(base)).filter((e) => e.startsWith("message banned")),
-		).toEqual(["message banned ban"]);
-		client.socket.destroy();
-	}, 10000);
+	test(
+		"a client the app closed is no longer heard",
+		async () => {
+			const {base, port} = server();
+			const client = await rawConnect(port, "/ws?tag=banned");
+			client.send("ban");
+			client.send("spam");
+			await sleep(200);
+			client.send("more");
+			await sleep(200);
+			expect(
+				(await events(base)).filter((e) => e.startsWith("message banned")),
+			).toEqual(["message banned ban"]);
+			client.socket.destroy();
+		},
+		10000,
+	);
 
-	test("a handler that throws doesn't take the server down", async () => {
-		const {base} = server();
-		const ws = await connect(`${base.replace("http", "ws")}/ws?tag=throws`);
-		ws.send("throw");
-		const echoed = nextMessage(ws);
-		ws.send("still here");
-		expect(await echoed).toBe("echo: still here");
-		const done = closed(ws);
-		ws.close();
-		await done;
-	}, 10000);
+	test(
+		"a handler that throws doesn't take the server down",
+		async () => {
+			const {base} = server();
+			const ws = await connect(`${base.replace("http", "ws")}/ws?tag=throws`);
+			ws.send("throw");
+			const echoed = nextMessage(ws);
+			ws.send("still here");
+			expect(await echoed).toBe("echo: still here");
+			const done = closed(ws);
+			ws.close();
+			await done;
+		},
+		10000,
+	);
 
 	test("only a page on the server's own origin can connect by default", async () => {
 		const {base} = server();
@@ -262,9 +280,10 @@ function sharedTests(server: () => {base: string; port: number}) {
 		expect(status).toBe(403);
 		expect((await events(base)).filter((e) => e.includes("evil"))).toEqual([]);
 
-		const ws = new WebSocket(`${base.replace("http", "ws")}/ws?tag=own`, {
-			headers: {Origin: base},
-		} as any);
+		const ws = new WebSocket(
+			`${base.replace("http", "ws")}/ws?tag=own`,
+			{headers: {Origin: base}} as any,
+		);
 		await new Promise((resolve, reject) => {
 			ws.addEventListener("open", resolve, {once: true});
 			ws.addEventListener("error", reject, {once: true});
@@ -274,48 +293,64 @@ function sharedTests(server: () => {base: string; port: number}) {
 		await done;
 	});
 
-	test("websocketopen comes first, and messages wait for its async work", async () => {
-		const {base} = server();
-		const ws = await connect(`${base.replace("http", "ws")}/ws?tag=order`);
-		const echoed = nextMessage(ws);
-		ws.send("1");
-		expect(await echoed).toBe("echo: 1");
-		const done = closed(ws);
-		ws.close();
-		await done;
-		await sleep(50);
-		expect((await events(base)).filter((e) => e.includes("order"))).toEqual([
-			"open order",
-			"opened order",
-			"message order 1",
-			"close order",
-		]);
-	}, 10000);
+	test(
+		"websocketopen comes first, and messages wait for its async work",
+		async () => {
+			const {base} = server();
+			const ws = await connect(`${base.replace("http", "ws")}/ws?tag=order`);
+			const echoed = nextMessage(ws);
+			ws.send("1");
+			expect(await echoed).toBe("echo: 1");
+			const done = closed(ws);
+			ws.close();
+			await done;
+			await sleep(50);
+			expect((await events(base)).filter((e) => e.includes("order"))).toEqual([
+				"open order",
+				"opened order",
+				"message order 1",
+				"close order",
+			]);
+		},
+		10000,
+	);
 
-	test("a Response rejects the upgrade with its status", async () => {
-		const {base} = server();
-		expect(await rejectedHandshake(`${base}/deny`)).toEqual({
-			status: 401,
-			body: "nope",
-		});
-	}, 10000);
+	test(
+		"a Response rejects the upgrade with its status",
+		async () => {
+			const {base} = server();
+			expect(await rejectedHandshake(`${base}/deny`)).toEqual({
+				status: 401,
+				body: "nope",
+			});
+		},
+		10000,
+	);
 
-	test("a thrown HTTPError keeps its status", async () => {
-		const {base} = server();
-		const {status, body} = await rejectedHandshake(`${base}/throw`);
-		expect(status).toBe(401);
-		expect(body).toContain("bad token");
-	}, 10000);
+	test(
+		"a thrown HTTPError keeps its status",
+		async () => {
+			const {base} = server();
+			const {status, body} = await rejectedHandshake(`${base}/throw`);
+			expect(status).toBe(401);
+			expect(body).toContain("bad token");
+		},
+		10000,
+	);
 
-	test("a handshake abandoned before the upgrade settles fires no events", async () => {
-		const {base, port} = server();
-		await abortHandshake(port, "/slow?tag=aborted", 50);
-		// Past the 300ms decision and the supervisor's reply
-		await sleep(600);
-		expect((await events(base)).filter((e) => e.includes("aborted"))).toEqual(
-			[],
-		);
-	}, 10000);
+	test(
+		"a handshake abandoned before the upgrade settles fires no events",
+		async () => {
+			const {base, port} = server();
+			await abortHandshake(port, "/slow?tag=aborted", 50);
+			// Past the 300ms decision and the supervisor's reply
+			await sleep(600);
+			expect((await events(base)).filter((e) => e.includes("aborted"))).toEqual(
+				[],
+			);
+		},
+		10000,
+	);
 }
 
 describe("Node supervisor", () => {
@@ -358,21 +393,25 @@ describe("Node supervisor", () => {
 
 	sharedTests(() => ({base, port}));
 
-	test("an upgrade through handleRequest fires no events", async () => {
-		const response = await new Promise<HTTP.IncomingMessage>((resolve) => {
-			HTTP.get(
-				`${base}/ws?tag=plainpath`,
-				{headers: {Upgrade: "websocket"}},
-				resolve,
-			);
-		});
-		response.resume();
-		expect(response.statusCode).toBe(500);
-		await sleep(200);
-		expect((await events(base)).filter((e) => e.includes("plainpath"))).toEqual(
-			[],
-		);
-	}, 10000);
+	test(
+		"an upgrade through handleRequest fires no events",
+		async () => {
+			const response = await new Promise<HTTP.IncomingMessage>((resolve) => {
+				HTTP.get(
+					`${base}/ws?tag=plainpath`,
+					{headers: {Upgrade: "websocket"}},
+					resolve,
+				);
+			});
+			response.resume();
+			expect(response.statusCode).toBe(500);
+			await sleep(200);
+			expect(
+				(await events(base)).filter((e) => e.includes("plainpath")),
+			).toEqual([]);
+		},
+		10000,
+	);
 });
 
 describe("Bun supervisor", () => {
@@ -404,16 +443,20 @@ describe("Bun supervisor", () => {
 
 	sharedTests(() => ({base, port}));
 
-	test("a handshake Bun refuses fires no events", async () => {
-		// An Upgrade header without a key: the worker accepts, Bun refuses
-		const response = await fetch(`${base}/ws?tag=refused`, {
-			headers: {Upgrade: "websocket", Connection: "Upgrade"},
-		});
-		expect(response.status).toBe(500);
-		await response.text();
-		await sleep(200);
-		expect((await events(base)).filter((e) => e.includes("refused"))).toEqual(
-			[],
-		);
-	}, 10000);
+	test(
+		"a handshake Bun refuses fires no events",
+		async () => {
+			// An Upgrade header without a key: the worker accepts, Bun refuses
+			const response = await fetch(`${base}/ws?tag=refused`, {
+				headers: {Upgrade: "websocket", Connection: "Upgrade"},
+			});
+			expect(response.status).toBe(500);
+			await response.text();
+			await sleep(200);
+			expect((await events(base)).filter((e) => e.includes("refused"))).toEqual(
+				[],
+			);
+		},
+		10000,
+	);
 });

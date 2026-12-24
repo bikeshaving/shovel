@@ -1,5 +1,6 @@
-import {test, expect, describe} from "bun:test";
 import {NotFound} from "@b9g/http-errors";
+import {describe, expect, test} from "bun:test";
+
 import {redirect, Router} from "../src/index.js";
 import {trailingSlash} from "../src/middleware.js";
 
@@ -382,7 +383,11 @@ describe("Redirect edge cases", () => {
 	});
 
 	describe("loops", () => {
-		async function statusOf(router: Router, path: string, init?: RequestInit) {
+		async function statusOf(
+			router: Router,
+			path: string,
+			init?: RequestInit,
+		): Promise<number> {
 			const response = await router.handle(
 				new Request("http://x.com" + path, init),
 			);
@@ -588,14 +593,14 @@ describe("Redirect edge cases", () => {
 	test("a redirect runs at its place in the middleware chain", async () => {
 		const {trailingSlash} = await import("../src/middleware.js");
 		const router = new Router();
-		router.use(async function* (request) {
+		router.use(async function *(request) {
 			const response: Response = yield request;
 			response.headers.set("X-Seen", "yes");
 			return response;
 		});
 		router.use(trailingSlash("strip"));
 		router.redirect("/old", "/new");
-		router.use(async function* (request) {
+		router.use(async function *(request) {
 			const response: Response = yield request;
 			response.headers.set("X-After", "yes");
 			return response;
@@ -737,7 +742,7 @@ describe("redirect()", () => {
 
 	test("it can be called inside generator middleware", async () => {
 		const router = new Router();
-		router.use(async function* (request) {
+		router.use(async function *(request) {
 			if (request.headers.get("X-Legacy")) {
 				const response = redirect(/^\/(.*)$/, "/legacy/$1")(request);
 				if (response) return response;

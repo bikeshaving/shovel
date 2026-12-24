@@ -8,8 +8,8 @@
  * See: https://web-platform-tests.org/writing-tests/testharness-api.html
  */
 
-import {test as bunTest, describe} from "bun:test";
 import {getLogger} from "@logtape/logtape";
+import {test as bunTest, describe} from "bun:test";
 
 const logger = getLogger(["test", "wpt", "harness"]);
 let asyncTestCounter = 0;
@@ -21,18 +21,25 @@ let asyncTestCounter = 0;
 export interface TestContext {
 	/** Test name */
 	name: string;
+
 	/** Add a cleanup function to run after the test */
 	add_cleanup(fn: () => void | Promise<void>): void;
+
 	/** Step function — runs fn, fails the test on exception */
 	step<T>(fn: () => T): T;
+
 	/** Wraps fn so exceptions fail the test */
 	step_func<T extends (...args: any[]) => any>(fn: T): T;
+
 	/** Wraps fn so exceptions fail the test, then calls done() */
 	step_func_done<T extends (...args: any[]) => any>(fn: T): T;
+
 	/** Complete the test */
 	done(): void;
+
 	/** Returns a function that always fails the test */
 	unreached_func(description?: string): (...args: any[]) => never;
+
 	/** setTimeout that integrates with the test lifecycle */
 	step_timeout(fn: () => void, ms: number): void;
 }
@@ -144,7 +151,7 @@ export function async_test(
 	let earlyResult: {type: "resolve"} | {type: "reject"; error: any} | null =
 		null;
 
-	function doDone() {
+	function doDone(): void {
 		if (settled) return;
 		settled = true;
 		if (resolveFn) {
@@ -154,7 +161,7 @@ export function async_test(
 		}
 	}
 
-	function doReject(e: any) {
+	function doReject(e: any): void {
 		if (settled) return;
 		settled = true;
 		if (rejectFn) {
@@ -268,10 +275,12 @@ export function format_value(value: unknown): string {
 	if (value === null) return "null";
 	if (value === undefined) return "undefined";
 	if (typeof value === "string") return JSON.stringify(value);
-	if (typeof value === "number" || typeof value === "boolean")
+	if (typeof value === "number" || typeof value === "boolean") {
 		return String(value);
-	if (typeof value === "function")
+	}
+	if (typeof value === "function") {
 		return `function "${value.name || "anonymous"}"`;
+	}
 	if (Array.isArray(value)) return `[${value.map(format_value).join(", ")}]`;
 	if (typeof value === "object") {
 		try {

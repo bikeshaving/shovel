@@ -1,9 +1,11 @@
-import {describe, expect, it, beforeEach, afterEach} from "bun:test";
+import {mkdirSync, rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+
+import {afterEach, beforeEach, describe, expect, it} from "bun:test";
+
 import {IDBFactory} from "../src/internal/factory.js";
 import {SQLiteBackend} from "../src/sqlite.js";
-import {mkdirSync, rmSync} from "node:fs";
-import {join} from "node:path";
-import {tmpdir} from "node:os";
 
 const testDir = join(tmpdir(), `idb-test-${process.pid}-${Date.now()}`);
 let backend: SQLiteBackend;

@@ -13,23 +13,23 @@ export {setAssetsManifest} from "@b9g/assets/manifest";
  */
 
 import {
-	ServiceWorkerGlobals,
-	ShovelServiceWorkerRegistration,
-	ShovelFetchEvent,
-	type ShovelFetchEventInit,
-	CustomLoggerStorage,
 	configureLogging,
 	createCacheFactory,
 	createDirectoryFactory,
-	runLifecycle,
+	CustomLoggerStorage,
 	dispatchFetchEvent,
 	errorToResponse,
+	hasBroadcastChannelBackend,
 	isWebSocketUpgradeRequest,
-	setBroadcastChannelBackend,
 	kGetConnectionState,
 	kGetUpgradeResult,
+	runLifecycle,
+	ServiceWorkerGlobals,
+	setBroadcastChannelBackend,
 	type ShovelConfig,
-	hasBroadcastChannelBackend,
+	ShovelFetchEvent,
+	type ShovelFetchEventInit,
+	ShovelServiceWorkerRegistration,
 } from "@b9g/platform/runtime";
 
 // runLifecycle is used internally by createFetchHandler (not re-exported)
@@ -216,10 +216,7 @@ export function createFetchHandler(
 		const event = new CloudflareFetchEvent(request, {
 			env: envRecord,
 			platformWaitUntil: (promise) => ctx.waitUntil(promise),
-			wsRelay: {
-				send() {},
-				close() {},
-			},
+			wsRelay: {send() {}, close() {}},
 		});
 
 		return envStorage.run(envRecord, async () => {
@@ -264,14 +261,12 @@ export function createFetchHandler(
 			// connection id.
 			try {
 				await (
-					stub as unknown as {
-						prepareUpgrade(state: {
-							id: string;
-							url: string;
-							data: unknown;
-							setCookies: string[];
-						}): Promise<void>;
-					}
+					stub as unknown as {prepareUpgrade(state: {
+						id: string;
+						url: string;
+						data: unknown;
+						setCookies: string[];
+					}): Promise<void>;}
 				).prepareUpgrade({
 					id: state.id,
 					url: state.url,

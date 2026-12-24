@@ -11,11 +11,11 @@ const CHILD = join(import.meta.dir, "child.ts");
 
 /** `<api>:<backend>`: which implementation a file runs against */
 export type Target =
-	| "indexeddb:memory"
-	| "indexeddb:sqlite"
-	| "fs:memory"
-	| "fs:node"
-	| "cache:memory";
+	"indexeddb:memory" |
+	"indexeddb:sqlite" |
+	"fs:memory" |
+	"fs:node" |
+	"cache:memory";
 
 /** Where each api's tests live in the WPT checkout */
 export const DIRECTORIES = {
@@ -72,10 +72,10 @@ export async function runTest(id: string, target: Target): Promise<FileResult> {
 	const query = id.indexOf("?");
 	const path = query === -1 ? id : id.slice(0, query);
 	const variant = query === -1 ? "" : id.slice(query);
-	const child = Bun.spawn(["bun", CHILD, WPT_ROOT, path, target, variant], {
-		stdout: "pipe",
-		stderr: "pipe",
-	});
+	const child = Bun.spawn(
+		["bun", CHILD, WPT_ROOT, path, target, variant],
+		{stdout: "pipe", stderr: "pipe"},
+	);
 	let timedOut = false;
 	const timer = setTimeout(() => {
 		timedOut = true;
@@ -117,16 +117,18 @@ export async function runTest(id: string, target: Target): Promise<FileResult> {
 export async function runTests(
 	ids: string[],
 	target: Target,
-	concurrency: number = 4,
+	concurrency = 4,
 ): Promise<Record<string, FileResult>> {
 	const results: Record<string, FileResult> = {};
 	let next = 0;
+
 	async function worker(): Promise<void> {
 		while (next < ids.length) {
 			const id = ids[next++];
 			results[id] = await runTest(id, target);
 		}
 	}
+
 	await Promise.all(Array.from({length: concurrency}, worker));
 	return Object.fromEntries(ids.map((id) => [id, results[id]]));
 }

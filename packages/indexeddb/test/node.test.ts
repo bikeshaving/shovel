@@ -4,16 +4,18 @@
  * found: passing means node:sqlite did the work.
  */
 
-import {describe, expect, it} from "bun:test";
 import {mkdtempSync, writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 
+import {describe, expect, it} from "bun:test";
+
 /** Whether a `node` on PATH has node:sqlite (Node 22.13 and later) */
 function nodeHasSQLite(): boolean {
-	const result = Bun.spawnSync(["node", "-e", "require('node:sqlite')"], {
-		stderr: "ignore",
-	});
+	const result = Bun.spawnSync(
+		["node", "-e", "require('node:sqlite')"],
+		{stderr: "ignore"},
+	);
 	return result.exitCode === 0;
 }
 

@@ -1,4 +1,5 @@
-import * as HTTP from "node:http";
+import type * as HTTP from "node:http";
+
 import {BadRequest} from "@b9g/http-errors";
 
 // A Host header is a hostname or IPv4 address, or a bracketed IPv6 literal,

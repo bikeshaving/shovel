@@ -5,7 +5,7 @@
  * Modeled after the WPT IndexedDB test suite.
  */
 
-import {describe, test, expect, afterEach} from "bun:test";
+import {afterEach, describe, expect, test} from "bun:test";
 
 // ============================================================================
 // Types
@@ -31,8 +31,10 @@ type IDBKeyRangeLike = {
 export interface IndexedDBTestConfig {
 	/** Factory function to create a fresh IDBFactory for each test */
 	createFactory: () => IDBFactoryLike;
+
 	/** IDBKeyRange class (from @b9g/indexeddb) */
 	IDBKeyRange: IDBKeyRangeLike;
+
 	/** Optional cleanup function called after each test */
 	cleanup?: () => void | Promise<void>;
 }
@@ -330,9 +332,7 @@ export function runIndexedDBTests(
 			test("create object store with keyPath", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					const store = db.createObjectStore("store", {
-						keyPath: "id",
-					});
+					const store = db.createObjectStore("store", {keyPath: "id"});
 					expect(store.keyPath).toBe("id");
 					expect(store.autoIncrement).toBe(false);
 				});
@@ -342,9 +342,7 @@ export function runIndexedDBTests(
 			test("create object store with autoIncrement", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					const store = db.createObjectStore("store", {
-						autoIncrement: true,
-					});
+					const store = db.createObjectStore("store", {autoIncrement: true});
 					expect(store.autoIncrement).toBe(true);
 				});
 				db.close();
@@ -761,10 +759,7 @@ export function runIndexedDBTests(
 			test("auto-increment with keyPath injects key", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					db.createObjectStore("store", {
-						keyPath: "id",
-						autoIncrement: true,
-					});
+					db.createObjectStore("store", {keyPath: "id", autoIncrement: true});
 				});
 
 				const tx = db.transaction("store", "readwrite");
@@ -958,9 +953,7 @@ export function runIndexedDBTests(
 			test("create index and retrieve by index key", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					const store = db.createObjectStore("store", {
-						keyPath: "id",
-					});
+					const store = db.createObjectStore("store", {keyPath: "id"});
 					store.createIndex("byName", "name");
 				});
 
@@ -979,9 +972,7 @@ export function runIndexedDBTests(
 			test("index getAll", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					const store = db.createObjectStore("store", {
-						keyPath: "id",
-					});
+					const store = db.createObjectStore("store", {keyPath: "id"});
 					store.createIndex("byCategory", "category");
 				});
 
@@ -1000,9 +991,7 @@ export function runIndexedDBTests(
 			test("index count", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					const store = db.createObjectStore("store", {
-						keyPath: "id",
-					});
+					const store = db.createObjectStore("store", {keyPath: "id"});
 					store.createIndex("byCategory", "category");
 				});
 
@@ -1021,9 +1010,7 @@ export function runIndexedDBTests(
 			test("unique index rejects duplicates", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					const store = db.createObjectStore("store", {
-						keyPath: "id",
-					});
+					const store = db.createObjectStore("store", {keyPath: "id"});
 					store.createIndex("byEmail", "email", {unique: true});
 				});
 
@@ -1048,9 +1035,7 @@ export function runIndexedDBTests(
 				setup();
 				const dbName = uniqueName();
 				const db1 = await openDB(factory, dbName, 1, (db) => {
-					const store = db.createObjectStore("store", {
-						keyPath: "id",
-					});
+					const store = db.createObjectStore("store", {keyPath: "id"});
 					store.createIndex("byName", "name");
 				});
 				db1.close();
@@ -1069,9 +1054,7 @@ export function runIndexedDBTests(
 			test("index getKey returns primary key", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					const store = db.createObjectStore("store", {
-						keyPath: "id",
-					});
+					const store = db.createObjectStore("store", {keyPath: "id"});
 					store.createIndex("byName", "name");
 				});
 
@@ -1228,9 +1211,7 @@ export function runIndexedDBTests(
 			test("create index during upgrade, query after", async () => {
 				setup();
 				const db = await openDB(factory, uniqueName(), 1, (db) => {
-					const store = db.createObjectStore("store", {
-						keyPath: "id",
-					});
+					const store = db.createObjectStore("store", {keyPath: "id"});
 					store.createIndex("byName", "name");
 					store.add({id: 1, name: "Alice"});
 					store.add({id: 2, name: "Bob"});
@@ -1317,11 +1298,7 @@ export function runIndexedDBTests(
 				store.put("v3", [2, 1]);
 
 				const keys = await reqToPromise(store.getAllKeys());
-				expect(keys).toEqual([
-					[1, 1],
-					[1, 2],
-					[2, 1],
-				]);
+				expect(keys).toEqual([[1, 1], [1, 2], [2, 1]]);
 				db.close();
 			});
 		});

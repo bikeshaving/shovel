@@ -3,109 +3,62 @@
  */
 
 import type {IDBBackendConnection, IDBValueCodec} from "./backend.js";
-import {IDBTransaction} from "./transaction.js";
-import {IDBObjectStore} from "./object-store.js";
-import {SafeEventTarget} from "./event-target.js";
+import {assertBrand} from "./brand.js";
 import {InvalidStateError, NotFoundError} from "./errors.js";
-import {makeDOMStringList} from "./types.js";
-import type {ObjectStoreMeta, TransactionMode} from "./types.js";
+import {SafeEventTarget} from "./event-target.js";
+import type {IDBObjectStore} from "./object-store.js";
 import type {TransactionScheduler} from "./scheduler.js";
 import {
-	kUpgradeTx,
+	kClosed,
 	kCodec,
 	kConnection,
-	kClosed,
 	kFinishClose,
-	kGetStoreMeta,
-	kRefreshStoreNames,
-	kSetVersion,
-	kSetOnClose,
 	kFinished,
-	kParent,
-	kStart,
+	kGetStoreMeta,
 	kOnDone,
+	kParent,
+	kRefreshStoreNames,
 	kScheduleAutoCommit,
 	kScheduleDeactivation,
+	kSetOnClose,
+	kSetVersion,
+	kStart,
+	kUpgradeTx,
 } from "./symbols.js";
+import {IDBTransaction} from "./transaction.js";
+import {makeDOMStringList} from "./types.js";
+import type {ObjectStoreMeta, TransactionMode} from "./types.js";
+
+const kName = Symbol("name");
+const kVersion = Symbol("version");
+const kScheduler = Symbol("scheduler");
+const kObjectStoreNames = Symbol("objectStoreNames");
+const kOnabortHandler = Symbol("onabortHandler");
+const kOncloseHandler = Symbol("oncloseHandler");
+const kOnerrorHandler = Symbol("onerrorHandler");
+const kOnversionchangeHandler = Symbol("onversionchangeHandler");
+const kOnCloseCallback = Symbol("onCloseCallback");
+
+export interface IDBDatabase {
+	[kName]: string;
+	[kVersion]: number;
+	[kConnection]: IDBBackendConnection;
+	[kScheduler]: TransactionScheduler | null;
+	[kClosed]: boolean;
+	[kObjectStoreNames]: string[];
+	[kOnabortHandler]: ((ev: Event) => void) | null;
+	[kOncloseHandler]: ((ev: Event) => void) | null;
+	[kOnerrorHandler]: ((ev: Event) => void) | null;
+	[kOnversionchangeHandler]: ((ev: Event) => void) | null;
+	[kOnCloseCallback]: (() => void) | null;
+}
 
 export class IDBDatabase extends SafeEventTarget {
-	#name: string;
-	#version: number;
-	#connection: IDBBackendConnection;
-	#scheduler: TransactionScheduler | null;
-	#closed!: boolean;
-	#objectStoreNames: string[];
-
-	get [Symbol.toStringTag](): string {
-		return "IDBDatabase";
-	}
-
-	#onabortHandler!: ((ev: Event) => void) | null;
-	#oncloseHandler!: ((ev: Event) => void) | null;
-	#onerrorHandler!: ((ev: Event) => void) | null;
-	#onversionchangeHandler!: ((ev: Event) => void) | null;
-
-	get onabort(): ((ev: Event) => void) | null {
-		return this.#onabortHandler;
-	}
-	set onabort(handler: ((ev: Event) => void) | null) {
-		if (this.#onabortHandler) {
-			this.removeEventListener("abort", this.#onabortHandler);
-		}
-		this.#onabortHandler = handler;
-		if (handler) {
-			this.addEventListener("abort", handler);
-		}
-	}
-
-	get onclose(): ((ev: Event) => void) | null {
-		return this.#oncloseHandler;
-	}
-	set onclose(handler: ((ev: Event) => void) | null) {
-		if (this.#oncloseHandler) {
-			this.removeEventListener("close", this.#oncloseHandler);
-		}
-		this.#oncloseHandler = handler;
-		if (handler) {
-			this.addEventListener("close", handler);
-		}
-	}
-
-	get onerror(): ((ev: Event) => void) | null {
-		return this.#onerrorHandler;
-	}
-	set onerror(handler: ((ev: Event) => void) | null) {
-		if (this.#onerrorHandler) {
-			this.removeEventListener("error", this.#onerrorHandler);
-		}
-		this.#onerrorHandler = handler;
-		if (handler) {
-			this.addEventListener("error", handler);
-		}
-	}
-
-	get onversionchange(): ((ev: Event) => void) | null {
-		return this.#onversionchangeHandler;
-	}
-	set onversionchange(handler: ((ev: Event) => void) | null) {
-		if (this.#onversionchangeHandler) {
-			this.removeEventListener("versionchange", this.#onversionchangeHandler);
-		}
-		this.#onversionchangeHandler = handler;
-		if (handler) {
-			this.addEventListener("versionchange", handler);
-		}
-	}
-
 	/** @internal - the running versionchange transaction, if any */
 	[kUpgradeTx]: IDBTransaction | null;
 
 	/** @internal - how the backend stores values */
 	[kCodec]: IDBValueCodec;
-
-	get name(): string {
-		return this.#name;
-	}
 
 	constructor(
 		name: string,
@@ -115,29 +68,104 @@ export class IDBDatabase extends SafeEventTarget {
 		scheduler: TransactionScheduler | null = null,
 	) {
 		super();
-		this.#name = name;
-		this.#version = version;
-		this.#connection = connection;
+		this[kName] = name;
+		this[kVersion] = version;
+		this[kConnection] = connection;
 		this[kCodec] = codec;
-		this.#scheduler = scheduler;
-		this.#closed = false;
+		this[kScheduler] = scheduler;
+		this[kClosed] = false;
 		this[kUpgradeTx] = null;
-		this.#onabortHandler = null;
-		this.#oncloseHandler = null;
-		this.#onerrorHandler = null;
-		this.#onversionchangeHandler = null;
-		this.#onCloseCallback = null;
+		this[kOnabortHandler] = null;
+		this[kOncloseHandler] = null;
+		this[kOnerrorHandler] = null;
+		this[kOnversionchangeHandler] = null;
+		this[kOnCloseCallback] = null;
 
 		const meta = connection.getMetadata();
-		this.#objectStoreNames = Array.from(meta.objectStores.keys());
+		this[kObjectStoreNames] = Array.from(meta.objectStores.keys());
+	}
+
+	get [Symbol.toStringTag](): string {
+		return "IDBDatabase";
+	}
+
+	get onabort(): ((ev: Event) => void) | null {
+		assertBrand(this, kName);
+		return this[kOnabortHandler];
+	}
+
+	set onabort(handler: ((ev: Event) => void) | null) {
+		assertBrand(this, kName);
+		if (this[kOnabortHandler]) {
+			this.removeEventListener("abort", this[kOnabortHandler]);
+		}
+		this[kOnabortHandler] = handler;
+		if (handler) {
+			this.addEventListener("abort", handler);
+		}
+	}
+
+	get onclose(): ((ev: Event) => void) | null {
+		assertBrand(this, kName);
+		return this[kOncloseHandler];
+	}
+
+	set onclose(handler: ((ev: Event) => void) | null) {
+		assertBrand(this, kName);
+		if (this[kOncloseHandler]) {
+			this.removeEventListener("close", this[kOncloseHandler]);
+		}
+		this[kOncloseHandler] = handler;
+		if (handler) {
+			this.addEventListener("close", handler);
+		}
+	}
+
+	get onerror(): ((ev: Event) => void) | null {
+		assertBrand(this, kName);
+		return this[kOnerrorHandler];
+	}
+
+	set onerror(handler: ((ev: Event) => void) | null) {
+		assertBrand(this, kName);
+		if (this[kOnerrorHandler]) {
+			this.removeEventListener("error", this[kOnerrorHandler]);
+		}
+		this[kOnerrorHandler] = handler;
+		if (handler) {
+			this.addEventListener("error", handler);
+		}
+	}
+
+	get onversionchange(): ((ev: Event) => void) | null {
+		assertBrand(this, kName);
+		return this[kOnversionchangeHandler];
+	}
+
+	set onversionchange(handler: ((ev: Event) => void) | null) {
+		assertBrand(this, kName);
+		if (this[kOnversionchangeHandler]) {
+			this.removeEventListener("versionchange", this[kOnversionchangeHandler]);
+		}
+		this[kOnversionchangeHandler] = handler;
+		if (handler) {
+			this.addEventListener("versionchange", handler);
+		}
+	}
+
+	get name(): string {
+		assertBrand(this, kName);
+		return this[kName];
 	}
 
 	get version(): number {
-		return this.#version;
+		assertBrand(this, kName);
+		return this[kVersion];
 	}
 
 	get objectStoreNames(): DOMStringList {
-		return makeDOMStringList(this.#objectStoreNames);
+		assertBrand(this, kName);
+		return makeDOMStringList(this[kObjectStoreNames]);
 	}
 
 	/**
@@ -148,7 +176,8 @@ export class IDBDatabase extends SafeEventTarget {
 		mode: IDBTransactionMode = "readonly",
 		options?: {durability?: string},
 	): IDBTransaction {
-		if (this.#closed) {
+		assertBrand(this, kName);
+		if (this[kClosed]) {
 			throw InvalidStateError("Database connection is closed");
 		}
 
@@ -156,8 +185,9 @@ export class IDBDatabase extends SafeEventTarget {
 			throw InvalidStateError("A version change transaction is running");
 		}
 
-		const rawNames =
-			typeof storeNames === "string" ? [storeNames] : [...storeNames];
+		const rawNames = typeof storeNames === "string"
+			? [storeNames]
+			: [...storeNames];
 		// Spec: deduplicate and sort store names
 		const names = [...new Set(rawNames)].sort();
 
@@ -170,7 +200,7 @@ export class IDBDatabase extends SafeEventTarget {
 
 		// Validate store names
 		for (const name of names) {
-			if (!this.#objectStoreNames.includes(name)) {
+			if (!this[kObjectStoreNames].includes(name)) {
 				throw NotFoundError(`Object store "${name}" not found`);
 			}
 		}
@@ -204,16 +234,16 @@ export class IDBDatabase extends SafeEventTarget {
 		// Set parent for event bubbling: transaction → database
 		tx[kParent] = this;
 
-		if (this.#scheduler) {
-			const conn = this.#connection;
-			const entry = this.#scheduler.enqueue(names, mode as string, () => {
+		if (this[kScheduler]) {
+			const conn = this[kConnection];
+			const entry = this[kScheduler].enqueue(names, mode as string, () => {
 				const backendTx = conn.beginTransaction(names, mode as TransactionMode);
 				tx[kStart](backendTx);
 			});
-			tx[kOnDone] = () => this.#scheduler!.done(entry);
+			tx[kOnDone] = () => this[kScheduler]!.done(entry);
 		} else {
 			// No scheduler — start immediately (legacy/test path)
-			const backendTx = this.#connection.beginTransaction(
+			const backendTx = this[kConnection].beginTransaction(
 				names,
 				mode as TransactionMode,
 			);
@@ -258,8 +288,6 @@ export class IDBDatabase extends SafeEventTarget {
 		);
 	}
 
-	#onCloseCallback!: (() => void) | null;
-
 	/**
 	 * Close the database connection.
 	 * Per spec, sets the "close pending" flag immediately. The actual
@@ -267,35 +295,26 @@ export class IDBDatabase extends SafeEventTarget {
 	 * still running (the factory completes the close when the tx finishes).
 	 */
 	close(): void {
-		if (this.#closed) return;
-		this.#closed = true;
+		assertBrand(this, kName);
+		if (this[kClosed]) return;
+		this[kClosed] = true;
 		// Defer backend close while a versionchange transaction is active
 		if (this[kUpgradeTx] && !this[kUpgradeTx][kFinished]) {
 			return;
 		}
-		this.#connection.close();
-		this.#onCloseCallback?.();
+		this[kConnection].close();
+		this[kOnCloseCallback]?.();
 	}
 
 	/** @internal - Actually close the backend connection (called by factory after upgrade tx finishes) */
 	[kFinishClose](): void {
-		this.#connection.close();
-		this.#onCloseCallback?.();
-	}
-
-	/** @internal */
-	get [kConnection](): IDBBackendConnection {
-		return this.#connection;
-	}
-
-	/** @internal */
-	get [kClosed](): boolean {
-		return this.#closed;
+		this[kConnection].close();
+		this[kOnCloseCallback]?.();
 	}
 
 	/** @internal - Get object store metadata */
 	[kGetStoreMeta](name: string): ObjectStoreMeta {
-		const meta = this.#connection.getMetadata();
+		const meta = this[kConnection].getMetadata();
 		const storeMeta = meta.objectStores.get(name);
 		if (!storeMeta) {
 			throw NotFoundError(`Object store "${name}" not found`);
@@ -305,17 +324,17 @@ export class IDBDatabase extends SafeEventTarget {
 
 	/** @internal - Update store names after versionchange */
 	[kRefreshStoreNames](): void {
-		const meta = this.#connection.getMetadata();
-		this.#objectStoreNames = Array.from(meta.objectStores.keys());
+		const meta = this[kConnection].getMetadata();
+		this[kObjectStoreNames] = Array.from(meta.objectStores.keys());
 	}
 
 	/** @internal - Update version */
 	[kSetVersion](version: number): void {
-		this.#version = version;
+		this[kVersion] = version;
 	}
 
 	/** @internal - Set callback for when the connection is closed */
 	[kSetOnClose](callback: () => void): void {
-		this.#onCloseCallback = callback;
+		this[kOnCloseCallback] = callback;
 	}
 }

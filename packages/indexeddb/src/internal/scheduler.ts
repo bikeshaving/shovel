@@ -14,12 +14,12 @@ export interface SchedulerEntry {
 }
 
 export class TransactionScheduler {
-	#queue: SchedulerEntry[];
-	#active: Set<SchedulerEntry>;
+	queue: SchedulerEntry[];
+	active: Set<SchedulerEntry>;
 
 	constructor() {
-		this.#queue = [];
-		this.#active = new Set();
+		this.queue = [];
+		this.active = new Set();
 	}
 
 	/**
@@ -28,8 +28,8 @@ export class TransactionScheduler {
 	 */
 	enqueue(scope: string[], mode: string, startFn: () => void): SchedulerEntry {
 		const entry: SchedulerEntry = {scope, mode, startFn};
-		this.#queue.push(entry);
-		this.#drain();
+		this.queue.push(entry);
+		this.drain();
 		return entry;
 	}
 
@@ -38,27 +38,27 @@ export class TransactionScheduler {
 	 * Removes from active set and tries to start waiting transactions.
 	 */
 	done(entry: SchedulerEntry): void {
-		this.#active.delete(entry);
+		this.active.delete(entry);
 		// Also remove from queue if it was aborted before starting
-		const idx = this.#queue.indexOf(entry);
-		if (idx >= 0) this.#queue.splice(idx, 1);
-		this.#drain();
+		const idx = this.queue.indexOf(entry);
+		if (idx >= 0) this.queue.splice(idx, 1);
+		this.drain();
 	}
 
-	#drain(): void {
+	drain(): void {
 		const toStart: SchedulerEntry[] = [];
 		const waiting: SchedulerEntry[] = [];
 
-		for (const entry of this.#queue) {
-			if (this.#canStart(entry, toStart, waiting)) {
+		for (const entry of this.queue) {
+			if (this.canStart(entry, toStart, waiting)) {
 				toStart.push(entry);
-				this.#active.add(entry);
+				this.active.add(entry);
 			} else {
 				waiting.push(entry);
 			}
 		}
 
-		this.#queue = waiting;
+		this.queue = waiting;
 
 		for (const entry of toStart) {
 			entry.startFn();
@@ -70,24 +70,24 @@ export class TransactionScheduler {
 	 * transaction, any entry about to start in this drain pass, or
 	 * any earlier entry still waiting in the queue.
 	 */
-	#canStart(
+	canStart(
 		entry: SchedulerEntry,
 		starting: SchedulerEntry[],
 		waiting: SchedulerEntry[],
 	): boolean {
-		for (const active of this.#active) {
-			if (this.#conflicts(active, entry)) return false;
+		for (const active of this.active) {
+			if (this.conflicts(active, entry)) return false;
 		}
 		for (const s of starting) {
-			if (this.#conflicts(s, entry)) return false;
+			if (this.conflicts(s, entry)) return false;
 		}
 		for (const w of waiting) {
-			if (this.#conflicts(w, entry)) return false;
+			if (this.conflicts(w, entry)) return false;
 		}
 		return true;
 	}
 
-	#conflicts(a: SchedulerEntry, b: SchedulerEntry): boolean {
+	conflicts(a: SchedulerEntry, b: SchedulerEntry): boolean {
 		if (a.mode === "readonly" && b.mode === "readonly") return false;
 		return a.scope.some((s) => b.scope.includes(s));
 	}

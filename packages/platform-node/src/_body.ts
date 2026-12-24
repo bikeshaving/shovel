@@ -12,7 +12,9 @@ export async function writeBody(
 ): Promise<void> {
 	const reader = body.getReader();
 	// A read that is waiting for data then finishes with `done`
-	const cancel = () => void reader.cancel().catch(() => {});
+	const cancel = () => {
+		reader.cancel().catch(() => {});
+	};
 	if (destination.destroyed) {
 		cancel();
 		return;

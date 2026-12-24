@@ -196,11 +196,17 @@ export interface LoggerOptions {
  * router.use(logger({ category: ["app", "http"] }));
  * ```
  */
-export function logger(options: LoggerOptions = {}) {
+export function logger(
+	options: LoggerOptions = {},
+): (request: Request) => AsyncGenerator<
+	Request,
+	Response | undefined,
+	Response
+> {
 	const {category = ["app", "router"]} = options;
 	const log = getLogger(category);
 
-	return async function* (
+	return async function *(
 		request: Request,
 	): AsyncGenerator<Request, Response | undefined, Response> {
 		const url = new URL(request.url);
@@ -217,7 +223,12 @@ export function logger(options: LoggerOptions = {}) {
 	};
 }
 
-export function cors(options: CORSOptions = {}) {
+export function cors(
+	options: CORSOptions = {},
+): (
+	request: Request,
+	_context: any,
+) => AsyncGenerator<Request, Response | undefined, Response> {
 	const {
 		origin = "*",
 		methods = DEFAULT_CORS_METHODS,
@@ -234,7 +245,7 @@ export function cors(options: CORSOptions = {}) {
 		);
 	}
 
-	return async function* (
+	return async function *(
 		request: Request,
 		_context: any,
 	): AsyncGenerator<Request, Response | undefined, Response> {

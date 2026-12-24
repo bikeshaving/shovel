@@ -3,8 +3,8 @@
  * Platform Tests themselves run from cache-wpt.test.ts.
  */
 
-import {runCacheTests} from "../src/runners/cache.js";
 import {MemoryCache} from "../../cache/src/memory.js";
+import {runCacheTests} from "../src/runners/cache.js";
 
 // Run the contract tests against MemoryCache
 runCacheTests("MemoryCache", {

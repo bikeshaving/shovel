@@ -4,12 +4,13 @@
  */
 
 import {mkdtempSync} from "node:fs";
-import {join} from "node:path";
 import {tmpdir} from "node:os";
+import {join} from "node:path";
+
 import {
-	ShovelHandle,
-	ShovelFileHandle,
 	ShovelDirectoryHandle,
+	ShovelFileHandle,
+	ShovelHandle,
 } from "../../../../filesystem/src/index.js";
 import {MemoryDirectory} from "../../../../filesystem/src/memory.js";
 import {expose} from "../expose.js";

@@ -31,21 +31,18 @@ if (typeof globals.FileReader === "undefined") {
 			this.onloadend = null;
 		}
 
-		#read(promise: Promise<unknown>): void {
+		read(promise: Promise<unknown>): void {
 			this.readyState = 1;
-			promise.then(
-				(result) => {
-					this.result = result;
-					this.#finish("load");
-				},
-				(error) => {
-					this.error = error;
-					this.#finish("error");
-				},
-			);
+			promise.then((result) => {
+				this.result = result;
+				this.finish("load");
+			}, (error) => {
+				this.error = error;
+				this.finish("error");
+			});
 		}
 
-		#finish(type: "load" | "error"): void {
+		finish(type: "load" | "error"): void {
 			this.readyState = 2;
 			for (const name of [type, "loadend"] as const) {
 				// The handler attribute runs as a listener, so it sees event.target
@@ -58,11 +55,11 @@ if (typeof globals.FileReader === "undefined") {
 		}
 
 		readAsArrayBuffer(blob: Blob): void {
-			this.#read(blob.arrayBuffer());
+			this.read(blob.arrayBuffer());
 		}
 
 		readAsText(blob: Blob): void {
-			this.#read(blob.text());
+			this.read(blob.text());
 		}
 	};
 }

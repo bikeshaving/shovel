@@ -1,16 +1,17 @@
 import {
-	test,
-	expect,
-	describe,
-	beforeEach,
+	afterAll,
 	afterEach,
 	beforeAll,
-	afterAll,
+	beforeEach,
+	describe,
+	expect,
 	mock,
+	test,
 } from "bun:test";
-import {CloudflarePlatform} from "../src/index.js";
-import {CloudflareNativeCache} from "../src/caches.js";
 import {Miniflare} from "miniflare";
+
+import {CloudflareNativeCache} from "../src/caches.js";
+import {CloudflarePlatform} from "../src/index.js";
 
 describe("CloudflarePlatform", () => {
 	let platform: CloudflarePlatform;
@@ -43,11 +44,7 @@ describe("CloudflarePlatform", () => {
 	beforeEach(() => {
 		platform = new CloudflarePlatform({
 			environment: "dev",
-			config: {
-				caches: {
-					test: {impl: CloudflareNativeCache},
-				},
-			},
+			config: {caches: {test: {impl: CloudflareNativeCache}}},
 		});
 	});
 
@@ -144,10 +141,7 @@ describe("Cloudflare runtime functions", () => {
 			const request = new Request("http://localhost/ws", {
 				headers: {Upgrade: "websocket"},
 			});
-			const ctx = {
-				waitUntil() {},
-				passThroughOnException() {},
-			} as any;
+			const ctx = {waitUntil() {}, passThroughOnException() {}} as any;
 			const response = await handler(request, {}, ctx);
 			expect(response.status).toBe(426);
 			const text = await response.text();
