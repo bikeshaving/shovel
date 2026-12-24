@@ -297,7 +297,14 @@ export function cors(options: CORSOptions = {}) {
 			);
 		}
 
-		newHeaders.set("Vary", "Origin");
+		// Add to the handler's own Vary: replacing it could let a shared cache
+		// serve one user's response to another
+		const vary = (newHeaders.get("Vary") ?? "")
+			.split(",")
+			.map((name) => name.trim().toLowerCase());
+		if (!vary.includes("origin") && !vary.includes("*")) {
+			newHeaders.append("Vary", "Origin");
+		}
 
 		return new Response(response.body, {
 			status: response.status,
