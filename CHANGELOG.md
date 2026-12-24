@@ -27,6 +27,7 @@ All notable changes to Shovel will be documented in this file.
 
 ### Bug Fixes
 
+- **Workers that die are replaced on Node and Bun** — an uncaught error ended its worker for good, requests it was handling waited out the 30-second timeout, and once every worker had died the server exited with code 0, as if it had been told to stop. Another worker now starts in its place, after a growing delay if they keep dying; the dead worker's requests fail and its WebSockets close at once. If no workers are left and five replacements in a row fail to start, the server exits with code 1. A worker that exits while starting is reported at once instead of after 30 seconds. ([#NNN](https://github.com/bikeshaving/shovel/pull/NNN))
 - **`@b9g/router` sibling routes keep their own param names** — `/orgs/:org/settings` and `/orgs/:user/profile` share a node in the route tree, which kept the first route's name, so the second route got `{org: "bob"}`. Each route now names its own params. ([#125](https://github.com/bikeshaving/shovel/pull/125))
 
 - **`@b9g/router` path-scoped middleware runs where it should** — `use("/admin/", mw)` now covers `/admin/users`, a prefix with params such as `/:tenant` (including a mount path) now runs its middleware, and non-ASCII prefixes match the encoded request path. ([#125](https://github.com/bikeshaving/shovel/pull/125))

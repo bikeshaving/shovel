@@ -438,6 +438,21 @@ NODE_ENV=production
 
 ---
 
+## When a Worker Dies
+
+On Node and Bun, an error that nothing catches, such as a throw in a timer, ends the worker it happened in. Shovel logs it and starts another worker:
+
+- Requests the worker was handling fail, and its WebSockets are closed.
+- With several workers, the others keep answering. With one, there is a short gap.
+- Workers that keep dying are replaced after a growing delay, up to 5 seconds.
+- If no workers are left and five replacements in a row fail to start, the server exits with code 1.
+
+Run the server under something that restarts it when it fails, such as systemd with `Restart=on-failure`, Docker with `--restart on-failure`, or Kubernetes.
+
+A new worker runs `install` and `activate` again, so those handlers must be safe to repeat.
+
+---
+
 ## Graceful Shutdown
 
 Shovel handles SIGINT and SIGTERM for graceful shutdown:

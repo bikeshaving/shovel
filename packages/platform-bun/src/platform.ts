@@ -150,6 +150,9 @@ logger.info("Starting production server", {port: config.port, workers: config.wo
 
 // Initialize platform and register ServiceWorker (workers handle their own HTTP via reusePort)
 const platform = new BunPlatform({port: config.port, host: config.host, workers: config.workers});
+// Workers that die are replaced. If that keeps failing, exit with an error so
+// that a process manager can tell this from a normal shutdown.
+platform.serviceWorker.addEventListener("error", () => process.exit(1));
 await platform.serviceWorker.register(new URL("./worker.js", import.meta.url).href);
 await platform.serviceWorker.ready;
 
