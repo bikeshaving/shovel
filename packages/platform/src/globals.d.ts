@@ -41,32 +41,52 @@ declare global {
 	}
 
 	/**
-	 * Database storage API for accessing named database instances.
+	 * Opens the databases configured in shovel.json, like IndexedDB's IDBFactory
+	 * but with promises.
 	 *
 	 * @example
 	 * // In activate - open with migrations
-	 * await self.databases.open("main", 2, (e) => {
+	 * await self.zenDB.open("main", 2, (e) => {
 	 *   e.waitUntil(runMigrations(e));
 	 * });
 	 *
-	 * // In fetch - get opened database (sync)
-	 * const db = self.databases.get("main");
+	 * // In fetch - the same connection
+	 * const db = await self.zenDB.open("main");
 	 */
+	interface ZenDBFactory {
+		/**
+		 * Open a database, running migrations if needed. Without a version,
+		 * resolves to the connection this worker already has.
+		 */
+		open(
+			name: string,
+			version?: number,
+			onUpgrade?: (event: DatabaseUpgradeEvent) => void,
+		): Promise<unknown>;
+
+		/** Close a specific database */
+		close(name: string): Promise<void>;
+
+		/** Close all databases */
+		closeAll(): Promise<void>;
+	}
+
+	/** @deprecated Use ZenDBFactory, the type of `self.zenDB`. */
 	interface DatabaseStorage {
-		/** Open a database at a specific version, running migrations if needed */
+		/** @deprecated Use `self.zenDB.open(name, version, onUpgrade)`. */
 		open(
 			name: string,
 			version: number,
 			onUpgrade?: (event: DatabaseUpgradeEvent) => void,
 		): Promise<unknown>;
 
-		/** Get an already-opened database (throws if not opened) */
+		/** @deprecated Use `await self.zenDB.open(name)`. */
 		get(name: string): unknown;
 
-		/** Close a specific database */
+		/** @deprecated Use `self.zenDB.close(name)`. */
 		close(name: string): Promise<void>;
 
-		/** Close all databases */
+		/** @deprecated Use `self.zenDB.closeAll()`. */
 		closeAll(): Promise<void>;
 	}
 
@@ -84,9 +104,12 @@ declare global {
 	var loggers: LoggerStorage;
 
 	/**
-	 * Database storage API for accessing named database instances.
-	 * @example const db = self.databases.get("main");
+	 * Opens the databases configured in shovel.json.
+	 * @example const db = await self.zenDB.open("main");
 	 */
+	var zenDB: ZenDBFactory;
+
+	/** @deprecated Use `self.zenDB`. */
 	var databases: DatabaseStorage;
 
 	/**

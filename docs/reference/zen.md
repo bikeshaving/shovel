@@ -6,45 +6,63 @@ See [ZenDB documentation](https://github.com/bikeshaving/ZenDB) for full API inc
 
 ---
 
-## DatabaseStorage
+## ZenDBFactory
 
-Global `self.databases` provides access to configured databases.
+Global `self.zenDB` opens the databases configured in `shovel.json`. It is shaped like `self.indexedDB`, with promises instead of requests. Shovel installs it on Node and Bun when at least one database is configured.
 
-### open(name: string, version: number, onUpgrade?: UpgradeCallback): Promise\<void\>
+### open(name: string, version?: number, onUpgrade?: UpgradeCallback): Promise\<Database\>
 
-Opens a database with versioned migrations.
+Opens a database, running migrations if its stored version is older.
 
 ```typescript
-await self.databases.open("main", 1, (event) => {
+self.addEventListener("activate", (event) => {
   event.waitUntil(
-    event.db.exec`CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)`
+    self.zenDB.open("main", 1, (event) => {
+      event.waitUntil(
+        event.db.exec`CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)`
+      );
+    })
   );
 });
+```
+
+Each worker has one connection per database, which every call shares. Without a version, `open()` resolves to that connection, so request handlers don't repeat the version:
+
+```typescript
+const db = await self.zenDB.open("main");
 ```
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `name` | `string` | Database name from config |
-| `version` | `number` | Target schema version |
+| `version` | `number` | Target schema version, a positive integer |
 | `onUpgrade` | `function` | Migration callback |
 
-### get(name: string): Database
+**Rejects** with:
 
-Gets a previously opened database (synchronous).
-
-```typescript
-const db = self.databases.get("main");
-```
-
-**Throws** if the database hasn't been opened.
+- `InvalidStateError` if no version is given and the database isn't open in this worker
+- `VersionError` if the database is already open in this worker at another version
+- `TypeError` if the version isn't a positive integer
 
 ### close(name: string): Promise\<void\>
 
-Closes a database connection.
+Closes a database connection. The next `open()` needs a version again.
 
 ### closeAll(): Promise\<void\>
 
 Closes all database connections.
+
+### Migrating from self.databases
+
+`self.databases` is deprecated. It still works, shares its connections with `self.zenDB`, and logs a warning the first time it is used. The `databases` key in `shovel.json` stays as it is.
+
+| Before | After |
+|--------|-------|
+| `self.databases.open("main", 1, onUpgrade)` | `self.zenDB.open("main", 1, onUpgrade)` |
+| `self.databases.get("main")` | `await self.zenDB.open("main")` |
+| `self.databases.close("main")` | `self.zenDB.close("main")` |
+
+`databases.open()` ignored the version if the database was already open; `zenDB.open()` rejects if it differs.
 
 ---
 
@@ -63,7 +81,7 @@ Passed to the `onUpgrade` callback.
 Waits for the migration to complete.
 
 ```typescript
-self.databases.open("main", 2, (event) => {
+self.zenDB.open("main", 2, (event) => {
   event.waitUntil(
     (async () => {
       if (event.oldVersion < 1) {
@@ -148,10 +166,11 @@ Configure in `shovel.json`:
 
 | Module | Description |
 |--------|-------------|
-| `@b9g/zen/bun` | Bun native SQLite |
-| `@b9g/zen/better-sqlite3` | Node.js better-sqlite3 |
-| `@b9g/zen/sql.js` | WebAssembly SQLite |
-| `@b9g/zen/libsql` | Turso/LibSQL |
+| `@b9g/zen/bun` | Bun's built-in SQL client: SQLite, PostgreSQL, MySQL |
+| `@b9g/zen/node` | Node's built-in `node:sqlite`, on Node 22.13 or later |
+| `@b9g/zen/sqlite` | SQLite through `better-sqlite3` |
+| `@b9g/zen/postgres` | PostgreSQL through `postgres` |
+| `@b9g/zen/mysql` | MySQL through `mysql2` |
 
 ### Cloudflare D1
 
