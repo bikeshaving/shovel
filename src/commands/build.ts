@@ -334,7 +334,7 @@ async function reportWranglerConfig({
 			logger.info("  + {change}", {change: action.description});
 		}
 	} else if (additions.length > 0) {
-		if (result.created) {
+		if (result.created && !result.blocked) {
 			logger.warn(
 				"No wrangler config found. Run with --save to create {config}:",
 				{config: configName},

@@ -6,8 +6,9 @@ compatibility_flags = ["nodejs_compat"]
 [build]
 command = "bun run build"
 
-# Public assets served directly by Cloudflare
+# Public assets, served through the assets() middleware
 [assets]
 directory = "dist/public/"
 binding = "ASSETS"
 html_handling = "none"
+run_worker_first = true

@@ -143,7 +143,12 @@ export async function createDevServer(
 		assets: {
 			directory: publicDir,
 			binding: "ASSETS",
-			routerConfig: {has_user_worker: true},
+			routerConfig: {
+				has_user_worker: true,
+				// The same as run_worker_first in the wrangler config that --save
+				// writes: middleware such as authentication covers static files
+				invoke_user_worker_ahead_of_assets: true,
+			},
 			// Directories over ASSETS need literal paths: the default
 			// html_handling canonicalizes .html URLs (newer workerd 500s on
 			// the explicit path), breaking getFileHandle("*.html"). This is

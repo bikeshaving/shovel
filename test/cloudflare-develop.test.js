@@ -318,6 +318,13 @@ test(
 			const assetsDir = join(distPublic, "assets");
 			const entries = await FS.readdir(assetsDir).catch(() => []);
 			expect(entries.length).toBeGreaterThan(0);
+
+			// The app answers before static files do, so its middleware covers
+			// them. This one has no assets() middleware to serve the file.
+			const asset = await fetch(
+				`http://localhost:${PORT}/assets/${entries[0]}`,
+			);
+			expect(await asset.text()).toBe("<html>Test</html>");
 		} finally {
 			await killServer(serverProcess, PORT);
 			await fixture.cleanup();

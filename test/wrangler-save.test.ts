@@ -175,7 +175,12 @@ describe("syncWranglerConfig: wrangler.toml", () => {
 			expect(varsSection).not.toContain("binding");
 			const assetsSection = written.slice(written.indexOf("[assets]"));
 			expect(assetsSection).toContain(`binding = "ASSETS"`);
-			expect(assetsSection).toContain(`html_handling = "none"`);
+			// How its files are served is left to the user, with a notice.
+			expect(assetsSection).not.toContain("html_handling");
+			expect(assetsSection).not.toContain("run_worker_first");
+			expect(descriptions(result, "notice").join("\n")).toMatch(
+				/html_handling[^]*run_worker_first/,
+			);
 			// main already existed; it is not duplicated.
 			expect(written.split("main =").length).toBe(2);
 		} finally {
@@ -196,7 +201,7 @@ describe("syncWranglerConfig: wrangler.toml", () => {
 			expect(result.wrote).toBe(true);
 			const written = await project.read("wrangler.toml");
 			expect(written).toContain(
-				`[assets]\ndirectory = "dist/public/"\nbinding = "ASSETS"\nhtml_handling = "none"`,
+				`[assets]\ndirectory = "dist/public/"\nbinding = "ASSETS"\nhtml_handling = "none"\nrun_worker_first = true`,
 			);
 			// The user's compatibility_date is not touched.
 			expect(written).toContain(`compatibility_date = "2025-01-01"`);
@@ -271,6 +276,7 @@ describe("syncWranglerConfig: wrangler.json / wrangler.jsonc", () => {
 				directory: "dist/public/",
 				binding: "ASSETS",
 				html_handling: "none",
+				run_worker_first: true,
 			});
 			// Indentation style is preserved.
 			expect(await project.read("wrangler.json")).toContain("\n\t");
@@ -290,6 +296,7 @@ describe("syncWranglerConfig: wrangler.json / wrangler.jsonc", () => {
 					directory: "dist/public/",
 					binding: "ASSETS",
 					html_handling: "none",
+					run_worker_first: true,
 				},
 			}),
 		});
@@ -360,6 +367,7 @@ const ASSETS = {
 	directory: "dist/public/",
 	binding: "ASSETS",
 	html_handling: "none",
+	run_worker_first: true,
 };
 
 describe("wrangler.toml syntax", () => {
@@ -396,7 +404,7 @@ describe("wrangler.toml syntax", () => {
 			`${BASE_TOML}\n[assets] # static files [public]\nbinding = "ASSETS"\n\n# Secrets\n[vars]\nFOO = "bar"\n`,
 		);
 		expect(written).toBe(
-			`${BASE_TOML}\n[assets] # static files [public]\nbinding = "ASSETS"\ndirectory = "dist/public/"\nhtml_handling = "none"\n\n# Secrets\n[vars]\nFOO = "bar"\n`,
+			`${BASE_TOML}\n[assets] # static files [public]\nbinding = "ASSETS"\ndirectory = "dist/public/"\nhtml_handling = "none"\nrun_worker_first = true\n\n# Secrets\n[vars]\nFOO = "bar"\n`,
 		);
 	});
 
@@ -470,7 +478,10 @@ describe("wrangler.toml syntax", () => {
 			"wrangler.toml",
 			`${BASE_TOML}\n[assets]\ndirectory = "d"`,
 		);
-		expect(TOML.parse(written).assets).toEqual({...ASSETS, directory: "d"});
+		expect(TOML.parse(written).assets).toEqual({
+			directory: "d",
+			binding: "ASSETS",
+		});
 	});
 
 	test("lists what an inline assets table lacks without writing", async () => {
@@ -483,7 +494,6 @@ describe("wrangler.toml syntax", () => {
 		expect(result.blocked).toBeString();
 		expect(descriptions(result, "add")).toEqual([
 			`[assets] binding = "ASSETS"`,
-			`[assets] html_handling = "none"`,
 		]);
 	});
 
@@ -528,7 +538,7 @@ describe("wrangler.jsonc syntax", () => {
 		expect(written).toBe(
 			REAL.replace(
 				`"public" // user's own\n`,
-				`"public", // user's own\n\t\t"binding": "ASSETS",\n\t\t"html_handling": "none"\n`,
+				`"public", // user's own\n\t\t"binding": "ASSETS"\n`,
 			).replace(
 				`}, // trailing\n`,
 				`}, // trailing\n\t"main": "dist/server/worker.js",\n\t"compatibility_date": "2024-09-23",\n\t"compatibility_flags": ["nodejs_compat"],\n`,
@@ -541,7 +551,7 @@ describe("wrangler.jsonc syntax", () => {
 		const {written} = await saveOver("wrangler.json", original);
 		expect(written).toStartWith(original.slice(0, -2) + ",\n    ");
 		expect(written).toEndWith(
-			`    "assets": {\n        "directory": "dist/public/",\n        "binding": "ASSETS",\n        "html_handling": "none"\n    }\n}`,
+			`    "assets": {\n        "directory": "dist/public/",\n        "binding": "ASSETS",\n        "html_handling": "none",\n        "run_worker_first": true\n    }\n}`,
 		);
 	});
 
@@ -606,8 +616,8 @@ describe("settings that don't apply", () => {
 			wanted,
 		);
 		expect(TOML.parse(partial.written).assets).toEqual({
-			...ASSETS,
 			directory: "d",
+			binding: "ASSETS",
 		});
 	});
 
@@ -760,4 +770,84 @@ describe("buildCommand --save", () => {
 			await fixture.cleanup();
 		}
 	}, 30_000);
+});
+
+describe("how static files are served", () => {
+	const table = (extra: string) =>
+		`${BASE_TOML}\n[assets]\ndirectory = "d"\nbinding = "ASSETS"\n${extra}`;
+
+	test("a table already serving files gets notices, not edits", async () => {
+		const {result} = await saveOver("wrangler.toml", table(""));
+		expect(result.wrote).toBe(false);
+		const [html, workerFirst] = descriptions(result, "notice");
+		expect(html).toContain("index.html at /");
+		expect(workerFirst).toContain("authentication does not apply");
+	});
+
+	test("run_worker_first is the user's choice once it is set", async () => {
+		for (const value of ["true", "false", `["/private/*"]`]) {
+			const {result} = await saveOver(
+				"wrangler.toml",
+				table(`html_handling = "none"\nrun_worker_first = ${value}\n`),
+			);
+			expect(result.actions).toEqual([]);
+		}
+	});
+});
+
+describe("writing the file", () => {
+	const save = (dir: string) =>
+		syncWranglerConfig({projectRoot: dir, desired: desired(), save: true});
+
+	test("doesn't write through a link that leads out of the project", async () => {
+		const outside = await tempProject({"shared.toml": `name = "shared"\n`});
+		const project = await tempProject({});
+		try {
+			const link = join(project.dir, "wrangler.toml");
+			await FS.symlink(join(outside.dir, "shared.toml"), link);
+			const result = save(project.dir);
+			expect(result.wrote).toBe(false);
+			expect(result.blocked).toContain("outside this project");
+			expect(await outside.read("shared.toml")).toBe(`name = "shared"\n`);
+
+			await FS.rm(link);
+			await FS.symlink(join(outside.dir, "missing.toml"), link);
+			const dangling = save(project.dir);
+			expect(dangling.wrote).toBe(false);
+			expect(dangling.blocked).toContain("does not exist");
+			expect(await FS.readdir(outside.dir)).toEqual(["shared.toml"]);
+		} finally {
+			await project.cleanup();
+			await outside.cleanup();
+		}
+	});
+
+	test("edits the target of a link inside the project, and keeps the link", async () => {
+		const project = await tempProject({"real.toml": `name = "w"\n`});
+		try {
+			const link = join(project.dir, "wrangler.toml");
+			await FS.symlink("real.toml", link);
+			expect(save(project.dir).wrote).toBe(true);
+			expect((await FS.lstat(link)).isSymbolicLink()).toBe(true);
+			expect(await project.read("real.toml")).toContain("[assets]");
+		} finally {
+			await project.cleanup();
+		}
+	});
+
+	test("replaces the file whole, keeping its mode and leaving nothing behind", async () => {
+		const project = await tempProject({"wrangler.toml": `name = "w"\n`});
+		try {
+			const path = join(project.dir, "wrangler.toml");
+			await FS.chmod(path, 0o600);
+			const {ino} = await FS.stat(path);
+			expect(save(project.dir).wrote).toBe(true);
+			const after = await FS.stat(path);
+			expect(after.mode & 0o777).toBe(0o600);
+			expect(after.ino).not.toBe(ino);
+			expect(await FS.readdir(project.dir)).toEqual(["wrangler.toml"]);
+		} finally {
+			await project.cleanup();
+		}
+	});
 });

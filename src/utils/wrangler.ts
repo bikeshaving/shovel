@@ -13,7 +13,7 @@
  */
 
 import * as FS from "fs";
-import {dirname, join, relative, resolve} from "path";
+import {dirname, isAbsolute, join, relative, resolve, sep} from "path";
 import {isDeepStrictEqual} from "util";
 import {getLogger} from "@logtape/logtape";
 import * as JSONC from "jsonc-parser";
@@ -145,7 +145,8 @@ export function computeDesired({
 
 type ConfigFormat = "toml" | "json";
 type ConfigObject = Record<string, unknown>;
-type SettingValue = string | string[] | Record<string, string>;
+type AssetsTable = Record<string, string | boolean>;
+type SettingValue = string | string[] | boolean | AssetsTable;
 
 /** A missing setting: a top-level key, or a key of an existing assets table */
 interface Addition {
@@ -163,20 +164,21 @@ function isTable(value: unknown): value is ConfigObject {
 	);
 }
 
-function assetsSettings(desired: WranglerDesired): Record<string, string> {
+function assetsSettings(desired: WranglerDesired): AssetsTable {
 	const {directory, binding, htmlHandling} = desired.assets;
 	return {
 		directory,
 		binding,
 		...(htmlHandling ? {html_handling: htmlHandling} : {}),
+		// Otherwise Cloudflare answers a request for a static file by itself,
+		// and middleware such as authentication never runs for it. Node and Bun
+		// always run the app first.
+		run_worker_first: true,
 	};
 }
 
-/** Strings and string arrays are written the same way in TOML and JSON. */
-function formatEntries(
-	table: Record<string, string>,
-	separator: string,
-): string[] {
+/** These values are written the same way in TOML and JSON. */
+function formatEntries(table: AssetsTable, separator: string): string[] {
 	return Object.entries(table).map(
 		([key, value]) => `${key}${separator}${JSON.stringify(value)}`,
 	);
@@ -188,7 +190,7 @@ function describe(addition: Addition, format: ConfigFormat): string {
 		return `${table ? `${table}.` : ""}${key}: ${JSON.stringify(value)}`;
 	}
 	if (isTable(value)) {
-		return `[${key}] ${formatEntries(value as Record<string, string>, " = ").join(", ")}`;
+		return `[${key}] ${formatEntries(value as AssetsTable, " = ").join(", ")}`;
 	}
 	return `${table ? `[${table}] ` : ""}${key} = ${JSON.stringify(value)}`;
 }
@@ -250,20 +252,39 @@ function planAdditions(
 			additions.push({table: null, key: "assets", value: assets});
 		}
 	} else if (isTable(config.assets)) {
+		// With a directory, the table is already serving files. Settings that
+		// change how it does are the user's to choose, so they get a notice.
+		const serving = config.assets.directory !== undefined;
 		for (const [key, value] of Object.entries(assets)) {
-			if (config.assets[key] === undefined) {
+			const changesServing =
+				key === "html_handling" || key === "run_worker_first";
+			if (config.assets[key] === undefined && !(serving && changesServing)) {
 				additions.push({table: "assets", key, value});
 			}
 		}
 		if (
+			serving &&
+			desired.assets.required &&
 			desired.assets.htmlHandling &&
-			config.assets.html_handling !== undefined &&
 			config.assets.html_handling !== desired.assets.htmlHandling
 		) {
 			notices.push(
-				'assets.html_handling is set to something other than "none"; ' +
-					"directory reads of .html files over ASSETS are unreliable " +
-					"without it",
+				'assets.html_handling is not "none", so directory reads of .html ' +
+					'files over ASSETS are unreliable. With "none", Cloudflare no ' +
+					"longer serves index.html at / or about.html at /about; those " +
+					"requests go to the worker",
+			);
+		}
+		if (
+			serving &&
+			desired.assets.required &&
+			config.assets.run_worker_first === undefined
+		) {
+			notices.push(
+				"assets.run_worker_first is not set, so Cloudflare serves static " +
+					"files without running the worker, and middleware such as " +
+					"authentication does not apply to them. Set it to true to run " +
+					"the worker first, or to false to keep this",
 			);
 		}
 	} else {
@@ -408,7 +429,7 @@ function editToml(raw: string, additions: Addition[]): string | null {
 		}
 		contents += [
 			`[${key}]`,
-			...formatEntries(value as Record<string, string>, " = "),
+			...formatEntries(value as AssetsTable, " = "),
 			"",
 		].join(eol);
 	}
@@ -614,6 +635,28 @@ function workerName(projectRoot: string): string {
 	return sanitized || "shovel-app";
 }
 
+function isInside(directory: string, path: string): boolean {
+	const fromDirectory = relative(directory, path);
+	return !isAbsolute(fromDirectory) && fromDirectory.split(sep)[0] !== "..";
+}
+
+/**
+ * Replace a file's contents in one step, so that a write that fails partway
+ * leaves the original as it was.
+ */
+function replaceFile(path: string, contents: string): void {
+	const temporary = `${path}.${process.pid}.tmp`;
+	const {mode} = FS.statSync(path);
+	try {
+		FS.writeFileSync(temporary, contents, {flag: "wx", mode});
+		FS.chmodSync(temporary, mode);
+		FS.renameSync(temporary, path);
+	} catch (error) {
+		FS.rmSync(temporary, {force: true});
+		throw error;
+	}
+}
+
 /**
  * Compare the project's wrangler config with what the build requires.
  * Returns the additions (and notices for user-set values we won't touch);
@@ -634,14 +677,20 @@ export function syncWranglerConfig({
 	if (configPath === null) {
 		const scaffoldPath = join(projectRoot, "wrangler.toml");
 		const contents = scaffoldToml(desired, workerName(projectRoot));
-		if (save) {
-			FS.writeFileSync(scaffoldPath, contents);
+		// Not a config, but something: a link to a missing file, or a directory
+		const taken = FS.lstatSync(scaffoldPath, {throwIfNoEntry: false});
+		if (save && !taken) {
+			FS.writeFileSync(scaffoldPath, contents, {flag: "wx"});
 		}
 		return {
 			path: scaffoldPath,
 			created: true,
-			wrote: save,
-			blocked: null,
+			wrote: save && !taken,
+			blocked: taken
+				? taken.isSymbolicLink()
+					? "it is a link to a file that does not exist"
+					: "it is not a file"
+				: null,
 			actions: [{kind: "add", description: "create wrangler.toml"}],
 			contents,
 		};
@@ -693,7 +742,12 @@ export function syncWranglerConfig({
 		return result;
 	}
 
-	if (dirname(configPath) !== resolve(projectRoot)) {
+	// The file itself can be elsewhere when the config is a symlink
+	const realPath = FS.realpathSync(configPath);
+	if (
+		dirname(configPath) !== resolve(projectRoot) ||
+		!isInside(FS.realpathSync(projectRoot), realPath)
+	) {
 		result.blocked = "it is outside this project";
 		return result;
 	}
@@ -706,7 +760,7 @@ export function syncWranglerConfig({
 
 	result.contents = bom + contents;
 	if (save) {
-		FS.writeFileSync(configPath, result.contents);
+		replaceFile(realPath, result.contents);
 		result.wrote = true;
 	}
 	return result;
