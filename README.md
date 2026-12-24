@@ -96,7 +96,7 @@ The core abstraction is the **ServiceWorker-style storage pattern**. Globals pro
 ```javascript
 const cache  = await self.caches.open("sessions");     // Cache API
 const dir    = await self.directories.open("uploads"); // FileSystem API
-const db     = self.databases.get("main");             // Zen DB (opened on activate)
+const db     = await self.zenDB.open("main");          // ZenDB (migrated on activate)
 const logger = self.loggers.get(["app", "requests"]);  // LogTape
 ```
 
@@ -304,17 +304,18 @@ Configure database drivers using the same `module`/`export` pattern:
 }
 ```
 
-Open databases in `activate` (for migrations), then use `get()` in requests:
+Open databases with a version in `activate`, which runs migrations. In requests, `open()` without a version returns the same connection:
 
 ```javascript
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.databases.open("main", 1, (e) => {
+  event.waitUntil(self.zenDB.open("main", 1, (e) => {
     e.waitUntil(runMigrations(e));
   }));
 });
 
-self.addEventListener("fetch", (event) => {
-  const db = self.databases.get("main");
+router.route("/users").get(async () => {
+  const db = await self.zenDB.open("main");
+  return Response.json(await db.all(Users)``);
 });
 ```
 

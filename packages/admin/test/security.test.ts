@@ -49,7 +49,7 @@ beforeAll(async () => {
 	// admin.tsx reads self.loggers at import time, so stub globals first
 	Object.assign(globalThis, {
 		loggers: {get: (categories: string[]) => getLogger(categories)},
-		databases: {get: () => fakeDB},
+		zenDB: {open: async () => fakeDB},
 	});
 	({AdminRouter} = await import("../src/admin.jsx"));
 });

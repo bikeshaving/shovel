@@ -1396,6 +1396,7 @@ export {CustomLoggerStorage, type LoggerStorage};
 export type {LoggerFactory} from "./runtime.js";
 export {
 	CustomDatabaseStorage,
+	ZenDBFactory,
 	createDatabaseFactory,
 	type DatabaseStorage,
 	type DatabaseConfig,

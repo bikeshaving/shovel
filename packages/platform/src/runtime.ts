@@ -432,53 +432,6 @@ export interface DatabaseUpgradeEvent {
 }
 
 /**
- * DatabaseStorage interface - provides access to named database instances.
- *
- * @example
- * ```typescript
- * // In activate handler - open database with migrations
- * self.addEventListener("activate", (event) => {
- *   event.waitUntil(
- *     self.databases.open("main", 2, (e) => {
- *       e.waitUntil(runMigrations(e));
- *     })
- *   );
- * });
- *
- * // In fetch handler - get the opened database (sync)
- * self.addEventListener("fetch", (event) => {
- *   const db = self.databases.get("main");
- *   const users = await db.all(User)`WHERE active = ${true}`;
- * });
- * ```
- */
-export interface DatabaseStorage {
-	/**
-	 * Open a database at a specific version.
-	 * Imports the driver, creates the Database, runs migrations if needed.
-	 * Caches the opened instance for later get() calls.
-	 */
-	open(
-		name: string,
-		version: number,
-		onUpgrade?: (event: DatabaseUpgradeEvent) => void,
-	): Promise<Database>;
-
-	/**
-	 * Get an already-opened database.
-	 * Throws if the database hasn't been opened yet.
-	 * This is synchronous for fast access in request handlers.
-	 */
-	get(name: string): Database;
-
-	/** Close a specific database */
-	close(name: string): Promise<void>;
-
-	/** Close all databases */
-	closeAll(): Promise<void>;
-}
-
-/**
  * Factory function type for creating database drivers.
  * Returns the Database instance and a close function.
  */
@@ -487,27 +440,229 @@ export type DatabaseFactory = (name: string) => Promise<{
 	close: () => Promise<void>;
 }>;
 
-const kDatabaseFactory = Symbol("factory");
-const kDatabases = Symbol("databases");
-const kClosers = Symbol("closers");
-const kPending = Symbol("pending");
+interface ZenDBConnection {
+	version: number;
 
-export interface CustomDatabaseStorage {
+	/** Settles once the database is open and its migrations have run */
+	opened: Promise<{db: Database; close: () => Promise<void>}>;
+
+	/** Set when `opened` resolves, for the synchronous databases.get() */
+	db?: Database;
+}
+
+const kDatabaseFactory = Symbol("factory");
+const kConnections = Symbol("connections");
+
+export interface ZenDBFactory {
 	[kDatabaseFactory]: DatabaseFactory;
-	[kDatabases]: Map<string, Database>;
-	[kClosers]: Map<string, () => Promise<void>>;
-	[kPending]: Map<string, Promise<Database>>;
+	[kConnections]: Map<string, ZenDBConnection>;
 }
 
 /**
- * CustomDatabaseStorage implements DatabaseStorage.
+ * ZenDBFactory implements `self.zenDB`, which opens the databases configured in
+ * shovel.json. It is modelled on `self.indexedDB`, with promises for requests.
+ *
+ * @example
+ * ```typescript
+ * // In activate handler - open the database, running migrations
+ * self.addEventListener("activate", (event) => {
+ *   event.waitUntil(
+ *     self.zenDB.open("main", 2, (e) => {
+ *       e.waitUntil(runMigrations(e));
+ *     })
+ *   );
+ * });
+ *
+ * // In request handlers - the same connection, at the version it is open at
+ * router.route("/users").get(async () => {
+ *   const db = await self.zenDB.open("main");
+ *   return Response.json(await db.all(Users)`WHERE active = ${true}`);
+ * });
+ * ```
  */
-export class CustomDatabaseStorage implements DatabaseStorage {
+export class ZenDBFactory {
 	constructor(factory: DatabaseFactory) {
 		this[kDatabaseFactory] = factory;
-		this[kDatabases] = new Map();
-		this[kClosers] = new Map();
-		this[kPending] = new Map();
+		this[kConnections] = new Map();
+	}
+
+	/**
+	 * Open a database, running migrations if its stored version is older.
+	 *
+	 * Each worker has one connection per name, which every call shares. Without
+	 * a version, resolves to the connection that is already open or opening.
+	 *
+	 * @throws {TypeError} if the version is not a positive integer
+	 * @throws {DOMException} VersionError if the database is open at another
+	 * version, InvalidStateError if it is not open and no version is given
+	 */
+	async open(
+		name: string,
+		version?: number,
+		onUpgrade?: (event: DatabaseUpgradeEvent) => void,
+	): Promise<Database> {
+		if (
+			version !== undefined && (!Number.isSafeInteger(version) || version < 1)
+		) {
+			throw new TypeError(
+				`Database version must be a positive integer, got ${String(version)}`,
+			);
+		}
+
+		const existing = this[kConnections].get(name);
+		if (existing) {
+			if (version !== undefined && version !== existing.version) {
+				throw new DOMException(
+					`Database "${name}" is open at version ${existing.version}, not ${version}. ` +
+						"Close it before opening another version.",
+					"VersionError",
+				);
+			}
+			return (await existing.opened).db;
+		}
+
+		if (version === undefined) {
+			throw new DOMException(
+				`Database "${name}" has not been opened. ` +
+					`Call self.zenDB.open("${name}", version) in your activate handler first.`,
+				"InvalidStateError",
+			);
+		}
+
+		const connection: ZenDBConnection = {
+			version,
+			opened: openDatabase(this[kDatabaseFactory], name, version, onUpgrade),
+		};
+		this[kConnections].set(name, connection);
+		try {
+			const {db} = await connection.opened;
+			connection.db = db;
+			return db;
+		} catch (err) {
+			// Let the next call try again
+			if (this[kConnections].get(name) === connection) {
+				this[kConnections].delete(name);
+			}
+			throw err;
+		}
+	}
+
+	/** Close a database, after any open() in progress. */
+	async close(name: string): Promise<void> {
+		const connection = this[kConnections].get(name);
+		if (!connection) {
+			return;
+		}
+
+		let close: () => Promise<void>;
+		try {
+			({close} = await connection.opened);
+		} catch (_err) {
+			// Nothing to close - the error went to the open() caller
+			return;
+		}
+		// Another close() may have got here first
+		if (this[kConnections].get(name) === connection) {
+			this[kConnections].delete(name);
+			await close();
+		}
+	}
+
+	/** Close all databases. */
+	async closeAll(): Promise<void> {
+		const names = Array.from(this[kConnections].keys());
+		await Promise.allSettled(names.map((name) => this.close(name)));
+	}
+}
+
+async function openDatabase(
+	factory: DatabaseFactory,
+	name: string,
+	version: number,
+	onUpgrade: ((event: DatabaseUpgradeEvent) => void) | undefined,
+): Promise<{db: Database; close: () => Promise<void>}> {
+	const {db, close} = await factory(name);
+
+	if (onUpgrade) {
+		db.addEventListener("upgradeneeded", (e: Event) => {
+			const event = e as Event &
+				{
+					oldVersion: number;
+					newVersion: number;
+					waitUntil: (p: Promise<unknown>) => void;
+				};
+			onUpgrade({
+				db,
+				oldVersion: event.oldVersion,
+				newVersion: event.newVersion,
+				waitUntil: (p) => event.waitUntil(p),
+			});
+		});
+	}
+
+	// If open fails, close the driver to avoid leaking connections
+	try {
+		await db.open(version);
+	} catch (err) {
+		await close();
+		throw err;
+	}
+
+	return {db, close};
+}
+
+/**
+ * The interface of `self.databases`.
+ *
+ * @deprecated Use `self.zenDB`, a {@link ZenDBFactory}.
+ */
+export interface DatabaseStorage {
+	/**
+	 * Open a database at a specific version, running migrations if needed.
+	 * If it is already open, returns it whatever its version.
+	 *
+	 * @deprecated Use `self.zenDB.open(name, version, onUpgrade)`.
+	 */
+	open(
+		name: string,
+		version: number,
+		onUpgrade?: (event: DatabaseUpgradeEvent) => void,
+	): Promise<Database>;
+
+	/**
+	 * Get an already-opened database. Throws if it hasn't been opened yet.
+	 *
+	 * @deprecated Use `await self.zenDB.open(name)`.
+	 */
+	get(name: string): Database;
+
+	/** @deprecated Use `self.zenDB.close(name)`. */
+	close(name: string): Promise<void>;
+
+	/** @deprecated Use `self.zenDB.closeAll()`. */
+	closeAll(): Promise<void>;
+}
+
+const kZenDB = Symbol("zenDB");
+const kWarned = Symbol("warned");
+
+export interface CustomDatabaseStorage {
+	[kZenDB]: ZenDBFactory;
+	[kWarned]: boolean;
+}
+
+/**
+ * CustomDatabaseStorage implements `self.databases` on top of `self.zenDB`, so
+ * the two share their connections. Its first use logs a deprecation warning.
+ *
+ * @deprecated Use {@link ZenDBFactory}.
+ */
+export class CustomDatabaseStorage implements DatabaseStorage {
+	constructor(factory: DatabaseFactory | ZenDBFactory) {
+		this[kZenDB] = factory instanceof ZenDBFactory
+			? factory
+			: new ZenDBFactory(factory);
+		this[kWarned] = false;
 	}
 
 	async open(
@@ -515,105 +670,45 @@ export class CustomDatabaseStorage implements DatabaseStorage {
 		version: number,
 		onUpgrade?: (event: DatabaseUpgradeEvent) => void,
 	): Promise<Database> {
-		// Return cached instance if already opened
-		const existing = this[kDatabases].get(name);
-		if (existing) {
-			return existing;
-		}
-
-		// Return in-flight promise if another caller is already opening this database
-		const pending = this[kPending].get(name);
-		if (pending) {
-			return pending;
-		}
-
-		// Create and open the database
-		const promise = (async () => {
-			const {db, close} = await this[kDatabaseFactory](name);
-
-			// Register upgrade handler if provided
-			if (onUpgrade) {
-				db.addEventListener("upgradeneeded", (e: Event) => {
-					const event = e as Event &
-						{
-							oldVersion: number;
-							newVersion: number;
-							waitUntil: (p: Promise<unknown>) => void;
-						};
-					onUpgrade({
-						db,
-						oldVersion: event.oldVersion,
-						newVersion: event.newVersion,
-						waitUntil: (p) => event.waitUntil(p),
-					});
-				});
-			}
-
-			// Open at the specified version (triggers migrations if needed)
-			// If open fails, close the driver to avoid leaking connections
-			try {
-				await db.open(version);
-			} catch (err) {
-				await close();
-				throw err;
-			}
-
-			// Cache the opened database
-			this[kDatabases].set(name, db);
-			this[kClosers].set(name, close);
-
-			return db;
-		})().finally(() => {
-			// Always clear pending, whether success or failure
-			this[kPending].delete(name);
-		});
-
-		this[kPending].set(name, promise);
-		return promise;
+		warnDatabasesDeprecated(this);
+		const zenDB = this[kZenDB];
+		return zenDB[kConnections].has(name)
+			? zenDB.open(name)
+			: zenDB.open(name, version, onUpgrade);
 	}
 
 	get(name: string): Database {
-		const db = this[kDatabases].get(name);
+		warnDatabasesDeprecated(this);
+		const db = this[kZenDB][kConnections].get(name)?.db;
 		if (!db) {
 			throw new Error(
 				`Database "${name}" has not been opened. ` +
-					`Call self.databases.open("${name}", version) in your activate handler first.`,
+					`Call self.zenDB.open("${name}", version) in your activate handler first.`,
 			);
 		}
 		return db;
 	}
 
 	async close(name: string): Promise<void> {
-		// Wait for any pending open to complete before closing
-		const pending = this[kPending].get(name);
-		if (pending) {
-			try {
-				await pending;
-			} catch (_err) {
-				// Open failed, nothing to close - error was already thrown to open() caller
-				return;
-			}
-		}
-
-		const closer = this[kClosers].get(name);
-		if (closer) {
-			await closer();
-			this[kDatabases].delete(name);
-			this[kClosers].delete(name);
-		}
+		warnDatabasesDeprecated(this);
+		await this[kZenDB].close(name);
 	}
 
 	async closeAll(): Promise<void> {
-		// Wait for any pending opens to complete first
-		if (this[kPending].size > 0) {
-			await Promise.allSettled(this[kPending].values());
-		}
-
-		// Now close all databases
-		const promises = Array.from(this[kDatabases].keys())
-			.map((name) => this.close(name));
-		await Promise.allSettled(promises);
+		warnDatabasesDeprecated(this);
+		await this[kZenDB].closeAll();
 	}
+}
+
+function warnDatabasesDeprecated(storage: CustomDatabaseStorage): void {
+	if (storage[kWarned]) {
+		return;
+	}
+	storage[kWarned] = true;
+	getLogger(["shovel", "platform"]).warn(
+		"self.databases is deprecated and will be removed. Use self.zenDB: " +
+			"databases.get(name) becomes await zenDB.open(name).",
+	);
 }
 
 /**
@@ -629,7 +724,7 @@ export class CustomDatabaseStorage implements DatabaseStorage {
  * ```typescript
  * // In platform adapter:
  * const factory = createDatabaseFactory(config.databases);
- * return new CustomDatabaseStorage(factory);
+ * return new ZenDBFactory(factory);
  * ```
  */
 export function createDatabaseFactory(
@@ -739,6 +834,7 @@ const PATCHED_KEYS = [
 	"caches",
 	"directories",
 	"databases",
+	"zenDB",
 	"loggers",
 	"registration",
 	"clients",
@@ -2858,7 +2954,13 @@ export interface ServiceWorkerGlobalsOptions {
 	/** Directory storage (file system access) - REQUIRED */
 	directories: DirectoryStorage;
 
-	/** Database storage - OPTIONAL */
+	/** Databases configured in shovel.json - OPTIONAL */
+	zenDB?: ZenDBFactory;
+
+	/**
+	 * Database storage - OPTIONAL
+	 * @deprecated Use zenDB
+	 */
 	databases?: DatabaseStorage;
 
 	/** Logger storage (logging access) - REQUIRED */
@@ -2915,6 +3017,9 @@ export class ServiceWorkerGlobals {
 	// Storage APIs
 	readonly caches: CacheStorage;
 	readonly directories: DirectoryStorage;
+	readonly zenDB?: ZenDBFactory;
+
+	/** @deprecated Use zenDB */
 	readonly databases?: DatabaseStorage;
 	readonly loggers: LoggerStorage;
 
@@ -3000,6 +3105,7 @@ export class ServiceWorkerGlobals {
 		this.registration = options.registration;
 		this.caches = options.caches;
 		this.directories = options.directories;
+		this.zenDB = options.zenDB;
 		this.databases = options.databases;
 		this.loggers = options.loggers;
 		this[kIsDevelopment] = options.isDevelopment ?? false;
@@ -3226,6 +3332,9 @@ export class ServiceWorkerGlobals {
 		// Storage APIs
 		g.caches = this.caches;
 		g.directories = this.directories;
+		if (this.zenDB) {
+			g.zenDB = this.zenDB;
+		}
 		if (this.databases) {
 			g.databases = this.databases;
 		}
@@ -3515,8 +3624,8 @@ export interface InitWorkerRuntimeResult {
 	/** Directory storage instance */
 	directories: CustomDirectoryStorage;
 
-	/** Database storage instance (if configured) */
-	databases?: CustomDatabaseStorage;
+	/** The factory behind self.zenDB (if databases are configured) */
+	databases?: ZenDBFactory;
 
 	/** Logger storage instance */
 	loggers: CustomLoggerStorage;
@@ -3566,11 +3675,11 @@ export async function initWorkerRuntime(
 		createDirectoryFactory(config?.directories ?? {}),
 	);
 
-	// Create database storage if configured
-	let databases: CustomDatabaseStorage | undefined;
+	// Create the database factory if configured
+	let databases: ZenDBFactory | undefined;
 	if (config?.databases && Object.keys(config.databases).length > 0) {
 		const factory = createDatabaseFactory(config.databases);
-		databases = new CustomDatabaseStorage(factory);
+		databases = new ZenDBFactory(factory);
 	}
 
 	// Create logger storage
@@ -3596,7 +3705,8 @@ export async function initWorkerRuntime(
 		registration,
 		caches,
 		directories,
-		databases,
+		zenDB: databases,
+		databases: databases && new CustomDatabaseStorage(databases),
 		loggers,
 		indexedDB,
 	});
@@ -3627,7 +3737,7 @@ export async function initWorkerRuntime(
  */
 export interface WorkerMessageLoopOptions {
 	registration: ShovelServiceWorkerRegistration;
-	databases?: CustomDatabaseStorage;
+	databases?: ZenDBFactory;
 	caches?: CacheStorage;
 }
 

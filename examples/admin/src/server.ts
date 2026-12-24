@@ -120,7 +120,7 @@ self.addEventListener("activate", (event) => {
 
 	// Open the database and run migrations
 	event.waitUntil(
-		self.databases.open("main", 1, (e) => {
+		self.zenDB.open("main", 1, (e) => {
 			e.waitUntil(
 				(async () => {
 					const db = e.db as {ensureTable(table: unknown): Promise<void>};
