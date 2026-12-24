@@ -261,3 +261,115 @@ describe("Param names in the radix tree", () => {
 		expect(await res.json()).toEqual({owner: "me", "0": "a/b"});
 	});
 });
+
+describe("Prefixes that start with an optional group", () => {
+	const get = async (router: Router, path: string) =>
+		(await router.handle(new Request("http://x.com" + path))).status;
+
+	test.each([
+		[
+			"{/:lang}?/admin",
+			"{/:lang}?/admin/users",
+			["/admin/users", "/en/admin/users"],
+		],
+		["{/v1}?/admin", "/admin/users", ["/admin/users"]],
+		["{/admin}", "/admin/users", ["/admin/users"]],
+	])("use(%p) covers %p", async (prefix, route, paths) => {
+		const router = new Router();
+		router.use(prefix, auth);
+		router.route(route).get(secret);
+		for (const path of paths) {
+			expect(await get(router, path)).toBe(401);
+		}
+	});
+
+	test("mount() serves and protects both forms", async () => {
+		const sub = new Router();
+		sub.use(auth);
+		sub.route("/").get(secret);
+		sub.route("/users").get(secret);
+		const router = new Router();
+		router.mount("{/:lang}?", sub);
+		for (const path of ["/", "/en", "/users", "/en/users"]) {
+			expect(await get(router, path)).toBe(401);
+			const allowed = await router.handle(
+				new Request("http://x.com" + path, {headers: {"x-auth": "1"}}),
+			);
+			expect(allowed.status).toBe(200);
+		}
+	});
+
+	test("a URL is refused as a prefix or a route", () => {
+		const router = new Router();
+		expect(() => router.use("https://x.com/admin", auth)).toThrow("not a URL");
+		expect(() => router.mount("https://x.com/admin", new Router())).toThrow(
+			"not a URL",
+		);
+		expect(() => router.route("https://x.com/admin").get(secret)).toThrow(
+			"not a URL",
+		);
+		expect(router.routes).toEqual([]);
+		expect(router.middlewares).toEqual([]);
+	});
+});
+
+describe("Params in middleware under a prefix", () => {
+	const url = "http://x.com/users/victim/posts/attacker";
+
+	test("are the prefix's own, and the handler's are the route's", async () => {
+		const seen: unknown[] = [];
+		const router = new Router();
+		router.use("/users/:id", (_request, context) => {
+			seen.push({...context.params});
+			(context as any).user = context.params.id;
+			return null;
+		});
+		router.use("/users/:id", async function* (request, context) {
+			seen.push(context.params.id);
+			const response: Response = yield request;
+			seen.push(context.params.id);
+			return response;
+		});
+		router
+			.route("/users/:userId/posts/:id")
+			.get((_request, context) =>
+				Response.json({...context.params, user: (context as any).user}),
+			);
+		const response = await router.handle(new Request(url));
+		expect(await response.json()).toEqual({
+			userId: "victim",
+			id: "attacker",
+			user: "victim",
+		});
+		expect(seen).toEqual([
+			{userId: "victim", id: "victim"},
+			"victim",
+			"victim",
+		]);
+	});
+
+	test("an optional param that matched nothing isn't filled by the route's", async () => {
+		let id: string | undefined = "unset";
+		const router = new Router();
+		router.use("/users{/:id(\\d+)}?", (_request, context) => {
+			id = context.params.id;
+			return null;
+		});
+		router.route("/users/:id").get(secret);
+		await router.handle(new Request("http://x.com/users/abc"));
+		expect(id).toBeUndefined();
+	});
+
+	test("a param mount path reaches the subrouter's middleware", async () => {
+		let org: string | undefined;
+		const sub = new Router();
+		sub.use((_request, context) => {
+			org = context.params.org;
+			return null;
+		});
+		const router = new Router();
+		router.mount("/orgs/:org", sub);
+		await router.handle(new Request("http://x.com/orgs/acme/missing"));
+		expect(org).toBe("acme");
+	});
+});

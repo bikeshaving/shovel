@@ -288,6 +288,25 @@ describe("cors middleware", () => {
 		const response = await router.handle(request);
 		expect(response.headers.get("Vary")).toBe("Origin");
 	});
+
+	test("adds to the handler's own Vary", async () => {
+		const vary = async (value: string) => {
+			const router = new Router();
+			router.use(cors());
+			router
+				.route("/api")
+				.get(() => new Response("ok", {headers: {Vary: value}}));
+			const response = await router.handle(
+				new Request("http://localhost/api", {
+					headers: {Origin: "https://example.com"},
+				}),
+			);
+			return response.headers.get("Vary");
+		};
+		expect(await vary("Cookie")).toBe("Cookie, Origin");
+		expect(await vary("Accept, origin")).toBe("Accept, origin");
+		expect(await vary("*")).toBe("*");
+	});
 });
 
 describe("trailingSlash middleware", () => {

@@ -1109,17 +1109,30 @@ function targetUnder(target: string, mountPath: string): string {
 }
 
 /**
+ * Ensure a path pattern starts with /. One that starts with a group holding
+ * its own slash, like "{/:lang}?/admin", already does: another slash would
+ * make it match only "//admin".
+ */
+function ensureLeadingSlash(path: string): string {
+	return path.startsWith("/") || path.startsWith("{/") ? path : "/" + path;
+}
+
+/**
  * Normalize a mount path or middleware prefix: ensure it starts with / and
  * doesn't end with /, so "/admin/" and "admin" both scope like "/admin"
  */
 function normalizePathPrefix(path: string): string {
-	if (!path.startsWith("/")) {
-		path = "/" + path;
+	if (/^[^/]*:\/\//.test(path)) {
+		// It would never match, so the middleware would silently not run
+		throw new Error(`Path prefix "${path}" must be a path, not a URL.`);
 	}
+	path = ensureLeadingSlash(path);
 	return path.replace(/\/+$/, "") || "/";
 }
 
 const prefixMatchers = new Map<string, RegExp>();
+/** The params of each compiled prefix, in the order of its groups. */
+const prefixParamNames = new Map<string, string[]>();
 
 /**
  * Compile a path prefix to a regexp that matches the start of a pathname on
@@ -1130,12 +1143,13 @@ const prefixMatchers = new Map<string, RegExp>();
 function compilePrefix(prefix: string): RegExp {
 	let matcher = prefixMatchers.get(prefix);
 	if (matcher === undefined) {
-		const {regex} = compilePathname(prefix);
+		const {regex, paramNames} = compilePathname(prefix);
 		if (!regex.source.endsWith("$")) {
 			throw new Error(`Cannot use "${prefix}" as a path prefix.`);
 		}
 		matcher = new RegExp(regex.source.slice(0, -1) + "(?=/|$)", regex.flags);
 		prefixMatchers.set(prefix, matcher);
+		prefixParamNames.set(prefix, paramNames);
 	}
 	return matcher;
 }
@@ -1147,6 +1161,54 @@ function compilePrefix(prefix: string): RegExp {
 function matchPrefix(pathname: string, prefix: string): string | null {
 	const match = compilePrefix(prefix).exec(pathname);
 	return match === null ? null : match[0];
+}
+
+/**
+ * The params a prefix captures from `pathname`, with undefined for those that
+ * matched nothing, or null if the prefix has none.
+ */
+function prefixParams(
+	pathname: string,
+	prefix: string,
+): Record<string, string | undefined> | null {
+	const matcher = compilePrefix(prefix);
+	const paramNames = prefixParamNames.get(prefix)!;
+	if (paramNames.length === 0) return null;
+	const match = matcher.exec(pathname);
+	const params: Record<string, string | undefined> = {};
+	paramNames.forEach((name, i) => {
+		params[name] = match?.[i + 1];
+	});
+	return params;
+}
+
+/**
+ * The context for middleware under a prefix with params. It is the request's
+ * context, except that the prefix's own params take the place of any the
+ * matched route has under the same names: under "/users/:id", `params.id` is
+ * the user even when the route is "/users/:userId/posts/:id".
+ */
+function prefixContext(
+	context: RouteContext,
+	pathname: string,
+	prefix: string,
+): RouteContext {
+	const own = prefixParams(pathname, prefix);
+	if (own === null) return context;
+	const params: Record<string, string> = {...context.params};
+	for (const [name, value] of Object.entries(own)) {
+		if (value === undefined) {
+			delete params[name];
+		} else {
+			params[name] = value;
+		}
+	}
+	// A view, so that properties middleware adds still reach the handler
+	return new Proxy(context, {
+		get: (target, key) =>
+			key === "params" ? params : Reflect.get(target, key),
+		set: (target, key, value) => Reflect.set(target, key, value),
+	});
 }
 
 /**
@@ -1440,6 +1502,12 @@ export class Router {
 	): void {
 		this.#assertNotMounted();
 		const matchPattern = new MatchPattern(pattern);
+		if (matchPattern.protocol || matchPattern.hostname || matchPattern.port) {
+			// Only paths are matched, so the route would answer on every host
+			throw new Error(
+				`Route pattern "${pattern}" must be a path, not a URL: routes match on every host.`,
+			);
+		}
 
 		const entry: RouteEntry = {
 			pattern: matchPattern,
@@ -1886,19 +1954,18 @@ export class Router {
 	 */
 	#combinePaths(mountPath: string, routePattern: string): string {
 		if (mountPath === "/") {
-			return routePattern.startsWith("/") ? routePattern : "/" + routePattern;
+			return ensureLeadingSlash(routePattern);
 		}
 		// Handle root path specially
 		if (routePattern === "/") {
-			return mountPath;
+			// A mount path that can be empty, like "{/:lang}?", needs the slash
+			// to match "/"
+			return compilePathname(mountPath).regex.test("")
+				? mountPath + "{/}?"
+				: mountPath;
 		}
 
-		// Ensure route pattern starts with /
-		if (!routePattern.startsWith("/")) {
-			routePattern = "/" + routePattern;
-		}
-
-		return mountPath + routePattern;
+		return mountPath + ensureLeadingSlash(routePattern);
 	}
 
 	/**
@@ -2015,7 +2082,9 @@ export class Router {
 			currentResponse = await this.#executeMiddleware(
 				entry.middleware,
 				request,
-				context,
+				entry.pathPrefix
+					? prefixContext(context, requestPathname, entry.pathPrefix)
+					: context,
 				runningGenerators,
 			);
 			if (currentResponse) break; // Short-circuit
