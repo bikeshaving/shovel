@@ -116,6 +116,9 @@ export interface NodeServiceWorkerContainer {
 /**
  * Node.js ServiceWorkerContainer implementation
  * Manages ServiceWorker registrations backed by worker threads
+ *
+ * Fires an "error" event, with an `error` property, when every worker has died
+ * and replacements keep failing to start.
  */
 export class NodeServiceWorkerContainer
 	extends EventTarget
@@ -201,6 +204,9 @@ export class NodeServiceWorkerContainer
 		// Create worker pool with cache storage
 		this[kPool] = new ServiceWorkerPool({
 			workerCount: this[kPlatform].options.workers,
+			onFailure: (error) => {
+				this.dispatchEvent(Object.assign(new Event("error"), {error}));
+			},
 			createWorker: (entrypoint) => this[kPlatform].createWorker(entrypoint),
 		}, entryPath, this[kCacheStorage]);
 
@@ -556,7 +562,7 @@ await runLifecycle(registration, config.lifecycle?.stage);
 
 // Start message loop for request handling, or signal ready and exit in lifecycle-only mode
 if (config.lifecycle) {
-	parentPort?.postMessage({type: "ready"});
+	parentPort?.postMessage({type: "ready", exiting: true});
 	// Clean shutdown after lifecycle
 	if (databases) await databases.closeAll();
 	process.exit(0);
@@ -612,7 +618,7 @@ await import("${userEntryPath}");
 await runLifecycle(registration, config.lifecycle?.stage);
 
 if (config.lifecycle) {
-	parentPort?.postMessage({type: "ready"});
+	parentPort?.postMessage({type: "ready", exiting: true});
 	if (databases) await databases.closeAll();
 	process.exit(0);
 } else if (directMode) {
@@ -646,6 +652,9 @@ logger.info("Starting production server", {port: config.port, workers: config.wo
 // Override createWorker to use the imported Worker class (avoids require() issues with ESM)
 const platform = new NodePlatform({port: config.port, host: config.host, workers: config.workers});
 platform.createWorker = (entrypoint) => new Worker(entrypoint);
+// Workers that die are replaced. If that keeps failing, exit with an error so
+// that a process manager can tell this from a normal shutdown.
+platform.serviceWorker.addEventListener("error", () => process.exit(1));
 await platform.serviceWorker.register(new URL("./worker.js", import.meta.url).href);
 await platform.serviceWorker.ready;
 

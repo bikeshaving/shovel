@@ -333,7 +333,22 @@ export interface WorkerPoolOptions {
 
 	/** Custom worker factory (if not provided, uses createWebWorker) */
 	createWorker?: (entrypoint: string) => Worker | Promise<Worker>;
+
+	/**
+	 * Called when every worker has died and replacements keep failing to start.
+	 * The pool has stopped trying by then, until reloadWorkers() is called.
+	 */
+	onFailure?: (error: Error) => void;
 }
+
+/** A worker that ran this long, in milliseconds, is replaced without a delay. */
+const STABLE_UPTIME = 10_000;
+
+/** Longest wait before a worker is replaced, in milliseconds. */
+const MAX_RESTART_DELAY = 5000;
+
+/** Failed starts in a row before a pool with no workers left gives up. */
+const MAX_START_ATTEMPTS = 5;
 
 interface WorkerMessage {
 	type: string;
@@ -509,6 +524,12 @@ const kOptions = Symbol("options");
 const kAppEntrypoint = Symbol("appEntrypoint");
 const kCacheStorage = Symbol("cacheStorage");
 const kWorkerAvailableWaiters = Symbol("workerAvailableWaiters");
+const kGeneration = Symbol("generation");
+const kStartTimes = Symbol("startTimes");
+const kRetired = Symbol("retired");
+const kExited = Symbol("exited");
+const kFailureCount = Symbol("failureCount");
+const kFailure = Symbol("failure");
 
 export interface ServiceWorkerPool {
 	[kWorkers]: Worker[];
@@ -517,6 +538,7 @@ export interface ServiceWorkerPool {
 	[kPendingRequests]: Map<
 		number,
 		{
+			worker: Worker;
 			resolve: (result: Response | WebSocketUpgradeResult) => void;
 			reject: (error: Error) => void;
 			timeoutId?: ReturnType<typeof setTimeout>;
@@ -530,11 +552,10 @@ export interface ServiceWorkerPool {
 	/** connectionID → worker that owns the runtime Connection object. */
 	[kWsConnectionOwners]: Map<string, Worker>;
 	[kWsHandlers]: WebSocketPoolHandlers | null;
-	[kOptions]: Required<Omit<WorkerPoolOptions, "cwd" | "createWorker">> &
-		{
-			cwd?: string;
-			createWorker?: (entrypoint: string) => Worker | Promise<Worker>;
-		};
+	[kOptions]: Required<Omit<
+		WorkerPoolOptions,
+		"cwd" | "createWorker" | "onFailure"
+	>> & Pick<WorkerPoolOptions, "cwd" | "createWorker" | "onFailure">;
 	[kAppEntrypoint]: string;
 	[kCacheStorage]?: CacheStorage &
 		{handleMessage?: (worker: Worker, message: any) => Promise<void>};
@@ -543,6 +564,22 @@ export interface ServiceWorkerPool {
 		resolve: () => void;
 		reject: (error: Error) => void;
 	}>;
+
+	/** Changes on reload and terminate, so that older workers don't join. */
+	[kGeneration]: number;
+
+	/** When each worker became ready. */
+	[kStartTimes]: WeakMap<Worker, number>;
+
+	/** Workers whose exit is expected, and which are not replaced. */
+	[kRetired]: WeakSet<Worker>;
+	[kExited]: WeakSet<Worker>;
+
+	/** Exits and failed starts since a worker last ran for STABLE_UPTIME. */
+	[kFailureCount]: number;
+
+	/** Why the pool gave up on starting workers. */
+	[kFailure]: Error | null;
 }
 
 /**
@@ -556,6 +593,9 @@ export interface ServiceWorkerPool {
  *
  * Hot reload is achieved by terminating old workers and creating new ones
  * with the new bundle path.
+ *
+ * A worker that dies is replaced. The requests it was handling fail, and its
+ * WebSockets are closed.
  */
 export class ServiceWorkerPool {
 	constructor(
@@ -574,6 +614,12 @@ export class ServiceWorkerPool {
 		this[kCacheStorage] = cacheStorage;
 		this[kWsConnectionOwners] = new Map();
 		this[kWsHandlers] = null;
+		this[kGeneration] = 0;
+		this[kStartTimes] = new WeakMap();
+		this[kRetired] = new WeakSet();
+		this[kExited] = new WeakSet();
+		this[kFailureCount] = 0;
+		this[kFailure] = null;
 		this[kOptions] = {workerCount: 1, requestTimeout: 30000, ...options};
 	}
 
@@ -633,7 +679,7 @@ export class ServiceWorkerPool {
 	 * Initialize workers (must be called after construction)
 	 */
 	async init(): Promise<void> {
-		const promises: Array<Promise<Worker>> = [];
+		const promises: Array<Promise<Worker | null>> = [];
 		for (let i = 0; i < this[kOptions].workerCount; i++) {
 			promises.push(createPoolWorker(this, this[kAppEntrypoint]));
 		}
@@ -687,6 +733,9 @@ export class ServiceWorkerPool {
 
 		// Update stored entrypoint
 		this[kAppEntrypoint] = entrypoint;
+		retireWorkers(this);
+		this[kFailureCount] = 0;
+		this[kFailure] = null;
 
 		// Close any pooled WebSockets before tearing workers down. The
 		// physical socket lives in the supervisor; if we don't close it,
@@ -704,12 +753,14 @@ export class ServiceWorkerPool {
 		const terminatePromises =
 			this[kWorkers].map((worker) => worker.terminate());
 		await Promise.allSettled(terminatePromises);
-		this[kWorkers] = [];
+		for (const worker of [...this[kWorkers]]) {
+			releaseWorker(this, worker, new Error("Worker stopped"));
+		}
 		this[kCurrentWorker] = 0; // Reset round-robin index
 
 		// Create new workers with new bundle
 		try {
-			const createPromises: Array<Promise<Worker>> = [];
+			const createPromises: Array<Promise<Worker | null>> = [];
 			for (let i = 0; i < this[kOptions].workerCount; i++) {
 				createPromises.push(createPoolWorker(this, entrypoint));
 			}
@@ -735,6 +786,8 @@ export class ServiceWorkerPool {
 	 * Graceful shutdown of all workers
 	 */
 	async terminate(): Promise<void> {
+		retireWorkers(this);
+
 		// Close any pooled WebSockets before shutting workers down so clients
 		// get a clean close frame instead of a silent drop when the server exits.
 		closePooledWebSockets(this, 1001, "Server shutting down");
@@ -750,7 +803,9 @@ export class ServiceWorkerPool {
 		const terminatePromises =
 			this[kWorkers].map((worker) => worker.terminate());
 		await Promise.allSettled(terminatePromises);
-		this[kWorkers] = [];
+		for (const worker of [...this[kWorkers]]) {
+			releaseWorker(this, worker, new Error("Worker stopped"));
+		}
 		this[kCurrentWorker] = 0; // Reset round-robin index
 		this[kPendingRequests].clear();
 		this[kPendingWorkerReady].clear();
@@ -826,14 +881,115 @@ function closePooledWebSockets(
 	}
 }
 
+/** Expect the current workers to exit, and stop starting others. */
+function retireWorkers(pool: ServiceWorkerPool): void {
+	pool[kGeneration]++;
+	for (const worker of pool[kWorkers]) pool[kRetired].add(worker);
+	// Those still starting stop here: createPoolWorker() sees the generation
+	for (const {resolve} of [...pool[kPendingWorkerReady].values()]) resolve();
+}
+
+/** Forget a worker that is gone, and end what it was in the middle of. */
+function releaseWorker(
+	pool: ServiceWorkerPool,
+	worker: Worker,
+	error: Error,
+): void {
+	pool[kWorkers] = pool[kWorkers].filter((other) => other !== worker);
+	for (const [id, pending] of [...pool[kPendingRequests]]) {
+		if (pending.worker !== worker) continue;
+		pool[kPendingRequests].delete(id);
+		if (pending.timeoutId) clearTimeout(pending.timeoutId);
+		pending.reject(error);
+	}
+	for (const [id, owner] of [...pool[kWsConnectionOwners]]) {
+		if (owner !== worker) continue;
+		// No websocketclose: the worker that would dispatch it is gone
+		pool[kWsConnectionOwners].delete(id);
+		try {
+			pool[kWsHandlers]?.closeConnection(id, 1011, "Worker exited");
+		} catch (err) {
+			logger.warn("Failed to close pooled WebSocket {id}: {error}", {
+				id,
+				error: err,
+			});
+		}
+	}
+}
+
+/** Handle a worker's thread ending, whether or not it was meant to. */
+function handleWorkerExit(
+	pool: ServiceWorkerPool,
+	worker: Worker,
+	code: number | undefined,
+): void {
+	if (pool[kExited].has(worker)) return;
+	pool[kExited].add(worker);
+	const pending = pool[kPendingWorkerReady].get(worker);
+	if (pending) {
+		pending.reject(
+			new Error(`Worker exited with code ${code} before it was ready`),
+		);
+		return;
+	}
+	releaseWorker(pool, worker, new Error(`Worker exited with code ${code}`));
+	if (pool[kRetired].has(worker)) return;
+
+	const uptime = Date.now() - (pool[kStartTimes].get(worker) ?? Date.now());
+	if (uptime >= STABLE_UPTIME) pool[kFailureCount] = 0;
+	logger.error("Worker exited with code {code}, starting another", {code});
+	replaceWorker(pool).catch((error) => {
+		logger.error("Could not replace a worker: {error}", {error});
+	});
+}
+
+/**
+ * Start a worker in place of one that died. Waits longer each time workers die
+ * or fail to start in quick succession, so that a broken app doesn't spin.
+ */
+async function replaceWorker(pool: ServiceWorkerPool): Promise<void> {
+	const generation = pool[kGeneration];
+	for (let attempt = 1; ; attempt++) {
+		const failures = pool[kFailureCount]++;
+		if (failures > 0) {
+			const delay = Math.min(250 * 2 ** (failures - 1), MAX_RESTART_DELAY);
+			await new Promise((resolve) => setTimeout(resolve, delay));
+		}
+		if (pool[kGeneration] !== generation || pool[kFailure]) return;
+		try {
+			await createPoolWorker(pool, pool[kAppEntrypoint]);
+			return;
+		} catch (error) {
+			if (pool[kGeneration] !== generation || pool[kFailure]) return;
+			logger.error("Replacement worker failed to start: {error}", {error});
+			if (attempt < MAX_START_ATTEMPTS || pool[kWorkers].length > 0) continue;
+			const failure = new Error(
+				`No workers left, and ${attempt} replacements in a row failed to start`,
+				{cause: error},
+			);
+			logger.error("{error}", {error: failure});
+			pool[kFailure] = failure;
+			const waiters = pool[kWorkerAvailableWaiters];
+			pool[kWorkerAvailableWaiters] = [];
+			for (const waiter of waiters) waiter.reject(failure);
+			pool[kOptions].onFailure?.(failure);
+			return;
+		}
+	}
+}
+
 /**
  * Create a worker from the unified bundle
  * The bundle self-initializes and sends "ready" when done
+ *
+ * Returns null if the worker isn't needed any more, because the pool was
+ * reloaded or terminated meanwhile, or if it exited as soon as it was ready.
  */
 async function createPoolWorker(
 	pool: ServiceWorkerPool,
 	entrypoint: string,
-): Promise<Worker> {
+): Promise<Worker | null> {
+	const generation = pool[kGeneration];
 	const worker = pool[kOptions].createWorker
 		? await pool[kOptions].createWorker(entrypoint)
 		: await createWebWorker(entrypoint);
@@ -866,6 +1022,11 @@ async function createPoolWorker(
 		handleWorkerMessage(pool, worker, event.data || event);
 	});
 
+	// Not a web standard, but Bun and @b9g/node-webworker both report the exit
+	(worker as EventTarget).addEventListener("close", (event) => {
+		handleWorkerExit(pool, worker, (event as Event & {code?: number}).code);
+	});
+
 	// Set up error handler
 	worker.addEventListener("error", (event: any) => {
 		const errorMessage =
@@ -888,13 +1049,29 @@ async function createPoolWorker(
 
 	logger.debug("Waiting for worker ready signal", {entrypoint});
 
-	await readyPromise;
-	pool[kPendingWorkerReady].delete(worker);
+	try {
+		await readyPromise;
+	} catch (error) {
+		// It may still be running, if it only took too long
+		pool[kRetired].add(worker);
+		worker.terminate();
+		throw error;
+	} finally {
+		pool[kPendingWorkerReady].delete(worker);
+	}
+	pool[kStartTimes].set(worker, Date.now());
 
 	// Yield to event loop to ensure worker's message handler is fully active.
 	// This works around a timing issue in Node.js worker_threads where the
 	// worker may post "ready" before its event loop is ready to receive messages.
 	await new Promise((resolve) => setTimeout(resolve, 0));
+
+	if (pool[kGeneration] !== generation) {
+		pool[kRetired].add(worker);
+		worker.terminate();
+		return null;
+	}
+	if (pool[kExited].has(worker)) return null;
 
 	// Only add worker to the pool AFTER it's ready to handle requests
 	// This prevents requests being dispatched to workers that haven't
@@ -923,6 +1100,8 @@ function handleWorkerMessage(
 		case "ready": {
 			// Worker finished initialization, resolve the ready promise
 			const pending = pool[kPendingWorkerReady].get(worker);
+			// A worker that only runs the lifecycle exits by itself afterwards
+			if (message.exiting) pool[kRetired].add(worker);
 			if (pending) {
 				pending.resolve();
 			}
@@ -1076,7 +1255,8 @@ async function dispatchToWorker(
 	request: Request,
 ): Promise<Response | WebSocketUpgradeResult> {
 	// Wait for workers to be available (e.g., during reload)
-	if (pool[kWorkers].length === 0) {
+	while (pool[kWorkers].length === 0) {
+		if (pool[kFailure]) throw pool[kFailure];
 		logger.debug("No workers available, waiting for worker to be ready");
 		await new Promise<void>((resolve, reject) => {
 			const waiter = {resolve, reject};
@@ -1105,6 +1285,8 @@ async function dispatchToWorker(
 		});
 	}
 
+	// Workers that died since the last request may have shortened the list
+	pool[kCurrentWorker] %= pool[kWorkers].length;
 	const worker = pool[kWorkers][pool[kCurrentWorker]];
 	logger.debug("Dispatching to worker", {
 		workerIndex: pool[kCurrentWorker] + 1,
@@ -1122,7 +1304,7 @@ async function dispatchToWorker(
 			}
 		}, pool[kOptions].requestTimeout);
 
-		pool[kPendingRequests].set(requestID, {resolve, reject, timeoutId});
+		pool[kPendingRequests].set(requestID, {worker, resolve, reject, timeoutId});
 		sendRequest(worker, request, requestID).catch(reject);
 	});
 }
@@ -1166,6 +1348,7 @@ async function gracefulShutdown(worker: Worker, timeout = 5000): Promise<void> {
 			resolved = true;
 			worker.removeEventListener("message", onMessage);
 			worker.removeEventListener("error", onError);
+			(worker as EventTarget).removeEventListener("close", onClose);
 			if (reason === "timeout") {
 				logger.warn("Worker shutdown timed out, forcing termination");
 			}
@@ -1184,7 +1367,12 @@ async function gracefulShutdown(worker: Worker, timeout = 5000): Promise<void> {
 			finish("error");
 		}
 
+		function onClose(): void {
+			finish("clean");
+		}
+
 		worker.addEventListener("message", onMessage);
+		(worker as EventTarget).addEventListener("close", onClose);
 		worker.addEventListener("error", onError);
 
 		try {

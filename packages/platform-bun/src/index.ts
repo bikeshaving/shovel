@@ -86,6 +86,9 @@ export interface BunServiceWorkerContainer {
  * Bun ServiceWorkerContainer implementation
  * Manages ServiceWorker registrations backed by native Web Workers
  *
+ * Fires an "error" event, with an `error` property, when every worker has died
+ * and replacements keep failing to start.
+ *
  * Note: In Bun's production model, workers handle their own HTTP servers
  * via reusePort, so the supervisor doesn't route requests through the pool.
  * This container is mainly for worker lifecycle management.
@@ -174,6 +177,9 @@ export class BunServiceWorkerContainer
 		// Create worker pool using native Web Workers
 		this[kPool] = new ServiceWorkerPool({
 			workerCount: this[kPlatform].options.workers,
+			onFailure: (error) => {
+				this.dispatchEvent(Object.assign(new Event("error"), {error}));
+			},
 			createWorker: (entrypoint) => new Worker(entrypoint),
 		}, entryPath, this[kCacheStorage]);
 
@@ -574,6 +580,9 @@ logger.info("Starting production server", {port: config.port, workers: config.wo
 
 // Initialize platform and register ServiceWorker (workers handle their own HTTP via reusePort)
 const platform = new BunPlatform({port: config.port, host: config.host, workers: config.workers});
+// Workers that die are replaced. If that keeps failing, exit with an error so
+// that a process manager can tell this from a normal shutdown.
+platform.serviceWorker.addEventListener("error", () => process.exit(1));
 await platform.serviceWorker.register(new URL("./worker.js", import.meta.url).href);
 await platform.serviceWorker.ready;
 
