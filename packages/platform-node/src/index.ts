@@ -6,7 +6,6 @@
 
 // Node.js built-ins
 import * as HTTP from "node:http";
-import {builtinModules} from "node:module";
 import {tmpdir} from "node:os";
 import * as Path from "node:path";
 
@@ -19,12 +18,7 @@ export {Worker as NodeWebWorker} from "@b9g/node-webworker";
 
 // Internal @b9g/* packages
 import {CustomCacheStorage} from "@b9g/cache";
-import {
-	BadRequest,
-	InternalServerError,
-	isHTTPError,
-	HTTPError,
-} from "@b9g/http-errors";
+import {InternalServerError, isHTTPError, HTTPError} from "@b9g/http-errors";
 import {
 	type PlatformDefaults,
 	type Handler,
@@ -40,13 +34,15 @@ import {
 	createCacheFactory,
 	type ShovelConfig,
 } from "@b9g/platform/runtime";
+import {buildRequestURL} from "./_request-url.js";
+import {writeBody} from "./_body.js";
+import {attachNodePoolWebSocketHandler} from "./_websocket.js";
+// Re-exported so the generated worker can import the WebSocket adapter from
+// this package's main entry — keeps the adapter module itself internal
+// (`_websocket.ts`, not a published endpoint).
+export {attachNodeWebSocketHandler} from "./_websocket.js";
 
 const logger = getLogger(["shovel", "platform"]);
-
-// A Host header is a hostname or IPv4 address, or a bracketed IPv6 literal,
-// with an optional port. Anything else (e.g. "x/admin" or "x#") would let the
-// client rewrite the pathname the handler sees.
-const HOST_HEADER_RE = /^(?:[A-Za-z0-9._-]+|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/;
 
 /**
  * Copy Web API response headers onto a Node.js response. Set-Cookie is the
@@ -64,57 +60,17 @@ function setResponseHeaders(res: HTTP.ServerResponse, headers: Headers): void {
 	}
 }
 
-/**
- * Build the Web API request URL from a Node.js request.
- *
- * The authority comes only from the (validated) Host header, or from the
- * server's own address when Host is absent (HTTP/1.0). The request-target
- * only ever contributes a path and query.
- */
-function buildRequestURL(
-	req: HTTP.IncomingMessage,
-	fallbackHost: string,
-	fallbackPort: number,
-): URL {
-	let authority = req.headers.host;
-	if (authority === undefined || authority === "") {
-		authority = fallbackHost.includes(":")
-			? `[${fallbackHost}]:${fallbackPort}`
-			: `${fallbackHost}:${fallbackPort}`;
-	} else if (!HOST_HEADER_RE.test(authority)) {
-		throw new BadRequest("Invalid Host header");
-	}
-
-	let target = req.url || "/";
-	if (!target.startsWith("/")) {
-		// Absolute-form (proxy-style) request-target: keep only path and query
-		let absolute: URL;
-		try {
-			absolute = new URL(target);
-		} catch (error) {
-			throw new BadRequest("Invalid request target", {cause: error as Error});
-		}
-		if (absolute.protocol !== "http:" && absolute.protocol !== "https:") {
-			throw new BadRequest("Invalid request target");
-		}
-		target = absolute.pathname + absolute.search;
-	}
-
-	let origin: URL;
-	try {
-		origin = new URL(`http://${authority}`);
-	} catch (error) {
-		throw new BadRequest("Invalid Host header", {cause: error as Error});
-	}
-
-	// Prefixing with "." keeps a target like "//evil.test/a" from being parsed
-	// as a scheme-relative URL with its own authority.
-	return new URL("." + target, origin);
-}
-
 // ============================================================================
 // TYPES
 // ============================================================================
+
+/**
+ * Node-specific Server extension. Exposes the underlying `http.Server` so
+ * callers can attach WebSocket upgrade handling (see `attachNodeWebSocketHandler`).
+ */
+export interface NodeServer extends Server {
+	readonly httpServer: HTTP.Server;
+}
 
 export interface NodePlatformOptions {
 	/** Port for development server (default: 7777) */
@@ -317,7 +273,8 @@ export class NodePlatform {
 		workers: number;
 		config?: ShovelConfig;
 	};
-	#server?: Server;
+	#server?: NodeServer;
+	#wsCleanup?: () => Promise<void>;
 
 	constructor(options: NodePlatformOptions = {}) {
 		this.name = "node";
@@ -357,6 +314,33 @@ export class NodePlatform {
 		}
 
 		this.#server = this.createServer((request) => pool.handleRequest(request));
+
+		// If the pool also needs to handle WebSocket upgrades, wire the
+		// platform adapter for pool-mode frame routing.
+		const poolWithWs = pool as typeof pool & {
+			handleUpgradeRequest?: (
+				request: Request,
+			) => Promise<Response | {upgrade: true; connectionID: string}>;
+			setWebSocketHandlers?: (h: {
+				sendFrame: (id: string, data: string | ArrayBuffer) => void;
+				closeConnection: (id: string, code?: number, reason?: string) => void;
+			}) => void;
+			sendWebSocketOpen?: (id: string) => void;
+			sendWebSocketMessage?: (id: string, data: string | ArrayBuffer) => void;
+			sendWebSocketClose?: (
+				id: string,
+				code: number,
+				reason: string,
+				wasClean: boolean,
+			) => void;
+		};
+		if (typeof poolWithWs.setWebSocketHandlers === "function") {
+			this.#wsCleanup = attachNodePoolWebSocketHandler(
+				this.#server.httpServer,
+				poolWithWs,
+			);
+		}
+
 		await this.#server.listen();
 		return this.#server;
 	}
@@ -365,6 +349,13 @@ export class NodePlatform {
 	 * Close the server and terminate workers
 	 */
 	async close(): Promise<void> {
+		// Close pooled WebSockets BEFORE httpServer.close(): close(cb) only
+		// completes when every connection (including hijacked upgrade sockets)
+		// has ended, so an open WebSocket would deadlock shutdown here.
+		if (this.#wsCleanup) {
+			await this.#wsCleanup();
+			this.#wsCleanup = undefined;
+		}
 		await this.#server?.close();
 		await this.serviceWorker.terminate();
 	}
@@ -379,7 +370,7 @@ export class NodePlatform {
 	/**
 	 * Create HTTP server for Node.js
 	 */
-	createServer(handler: Handler, options: ServerOptions = {}): Server {
+	createServer(handler: Handler, options: ServerOptions = {}): NodeServer {
 		const port = options.port ?? this.#options.port;
 		const host = options.host ?? this.#options.host;
 		let actualPort = port;
@@ -411,17 +402,8 @@ export class NodePlatform {
 
 				// Stream response body
 				if (response.body) {
-					const reader = response.body.getReader();
-					const pump = async () => {
-						const {done, value} = await reader.read();
-						if (done) {
-							res.end();
-						} else {
-							res.write(value);
-							await pump();
-						}
-					};
-					await pump();
+					await writeBody(res, response.body);
+					res.end();
 				} else {
 					res.end();
 				}
@@ -490,6 +472,10 @@ export class NodePlatform {
 			address: () => ({port: actualPort, host}),
 			get url() {
 				return `http://${host}:${actualPort}`;
+			},
+			/** @internal Exposed for WebSocket upgrade attachment. */
+			get httpServer() {
+				return httpServer;
 			},
 			get ready() {
 				return isListening;
@@ -561,7 +547,7 @@ if (config.lifecycle) {
 		const prodWorkerCode = `// Node.js Production Worker
 import {parentPort} from "node:worker_threads";
 import {getLogger, configureLogging, initWorkerRuntime, runLifecycle, startWorkerMessageLoop, dispatchRequest} from "@b9g/platform/runtime";
-import NodePlatform from "@b9g/platform-node";
+import NodePlatform, {attachNodeWebSocketHandler} from "@b9g/platform-node";
 import {config} from "shovel:config";
 
 await configureLogging(config.logging);
@@ -572,11 +558,13 @@ const directMode = config.workers <= 1;
 // Track resources for shutdown
 let server;
 let databases;
+let detachWs;
 
 // Register shutdown handler before async startup
 parentPort?.on("message", async (event) => {
 	if (event.type === "shutdown") {
 		logger.info("Worker shutting down");
+		if (detachWs) await detachWs();
 		if (server) await server.close();
 		if (databases) await databases.closeAll();
 		parentPort?.postMessage({type: "shutdown-complete"});
@@ -599,11 +587,12 @@ if (config.lifecycle) {
 	if (databases) await databases.closeAll();
 	process.exit(0);
 } else if (directMode) {
-	// Single worker: create own HTTP server
+	// Single worker: create own HTTP server and wire WebSocket upgrade handling
 	const platform = new NodePlatform({port: config.port, host: config.host});
 	server = platform.createServer(
 		(request) => dispatchRequest(registration, request),
 	);
+	detachWs = attachNodeWebSocketHandler(server.httpServer, registration);
 	await server.listen();
 	parentPort?.postMessage({type: "ready"});
 	logger.info("Worker started (direct mode)", {port: config.port});
@@ -663,7 +652,11 @@ process.on("SIGTERM", handleShutdown);
 	getESBuildConfig(): PlatformESBuildConfig {
 		return {
 			platform: "node",
-			external: ["node:*", "better-sqlite3", ...builtinModules],
+			// Only `node:*` scheme here — esbuild's `platform: "node"` already
+			// externalizes every real Node builtin automatically. Do NOT spread
+			// `builtinModules`: under Bun that list contains non-Node packages
+			// ("ws", "undici", "bun:*") which must stay bundled.
+			external: ["node:*", "better-sqlite3"],
 			define: {
 				// Node.js doesn't support import.meta.env, alias to process.env
 				"import.meta.env": "process.env",

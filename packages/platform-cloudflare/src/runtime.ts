@@ -22,9 +22,14 @@ import {
 	createCacheFactory,
 	createDirectoryFactory,
 	runLifecycle,
-	dispatchRequest,
+	dispatchFetchEvent,
+	errorToResponse,
+	isWebSocketUpgradeRequest,
 	setBroadcastChannelBackend,
+	kGetConnectionState,
+	kGetUpgradeResult,
 	type ShovelConfig,
+	hasBroadcastChannelBackend,
 } from "@b9g/platform/runtime";
 
 // runLifecycle is used internally by createFetchHandler (not re-exported)
@@ -155,31 +160,144 @@ export function createFetchHandler(
 	): Promise<Response> => {
 		// Run lifecycle once on first request
 		if (!lifecyclePromise) {
-			lifecyclePromise = runLifecycle(registration, "activate");
+			// The WebSocket DO activates the same registration when it shares
+			// this module scope (Miniflare), and it may get there first
+			lifecyclePromise = registration.ready
+				? Promise.resolve()
+				: runLifecycle(registration, "activate");
 		}
 		await lifecyclePromise;
 
-		// Auto-configure BroadcastChannel DO backend if binding is present
+		// Auto-configure BroadcastChannel DO backend if binding is present.
+		// Worker isolates are ephemeral and not addressable by the pubsub DO,
+		// so they pass `null` for the subscriber identity: they can publish
+		// but cannot receive cross-isolate publishes.
 		const envRecord = env as Record<string, unknown>;
-		if (!bcBackendConfigured && envRecord.SHOVEL_PUBSUB) {
+		// Also guard on ANY installed backend: the WS DO shares this module's
+		// state and installs a backend carrying its DO id — overwriting it
+		// with this null-id one would unsubscribe the DO from the pubsub
+		// registry and kill hibernation wake-ups.
+		if (
+			!bcBackendConfigured &&
+			!hasBroadcastChannelBackend() &&
+			envRecord.SHOVEL_PUBSUB
+		) {
 			const {CloudflarePubSubBackend} = await import("./pubsub.js");
 			setBroadcastChannelBackend(
 				new CloudflarePubSubBackend(
 					envRecord.SHOVEL_PUBSUB as DurableObjectNamespace,
+					null,
 				),
 			);
 			bcBackendConfigured = true;
 		}
 
-		// Create CloudflareFetchEvent with env and waitUntil hook
+		// LAZY WEBSOCKET INIT: a request upgrades ONLY when the fetch handler
+		// actually calls event.upgradeWebSocket() — never on the header alone.
+		// The handler runs HERE, in the stateless worker; the Durable Object
+		// (Cloudflare's socket-holder) is touched only after a real upgrade.
+		// This is the same contract Node/Bun already honor, and it closes the
+		// billing-DoS where an Upgrade header on any route spun up the DO.
+		if (!isWebSocketUpgradeRequest(request)) {
+			// No upgrade machinery armed — the common case, unchanged.
+			const event = new CloudflareFetchEvent(request, {
+				env: envRecord,
+				platformWaitUntil: (promise) => ctx.waitUntil(promise),
+			});
+			return envStorage.run(envRecord, async () => {
+				const {response} = await dispatchFetchEvent(registration, event);
+				return response!;
+			});
+		}
+
+		// The connection the handler accepts is a description only: the socket
+		// lives in the Durable Object, which builds the real connection and
+		// dispatches websocketopen there
 		const event = new CloudflareFetchEvent(request, {
 			env: envRecord,
 			platformWaitUntil: (promise) => ctx.waitUntil(promise),
+			wsRelay: {
+				send() {},
+				close() {},
+			},
 		});
 
-		// Run within envStorage for directory factory access
-		return envStorage.run(envRecord, () =>
-			dispatchRequest(registration, event),
-		);
+		return envStorage.run(envRecord, async () => {
+			let response: Response | null;
+			try {
+				({response} = await dispatchFetchEvent(registration, event));
+			} catch (err) {
+				return errorToResponse(err);
+			}
+
+			// The handler did NOT upgrade: return its response, DO untouched.
+			const conn = event[kGetUpgradeResult]();
+			if (!conn) {
+				return response ?? new Response("Not Found", {status: 404});
+			}
+
+			if (!envRecord.SHOVEL_WS) {
+				return new Response(
+					"WebSocket upgrade requires SHOVEL_WS Durable Object binding in wrangler.toml",
+					{status: 426},
+				);
+			}
+			const state = conn[kGetConnectionState]();
+			let setCookies: string[];
+			try {
+				setCookies = event.cookieStore.hasChanges()
+					? event.cookieStore.getSetCookieHeaders()
+					: [];
+			} catch (err) {
+				// A cookie that can't be encoded
+				return errorToResponse(err);
+			}
+
+			const ns = envRecord.SHOVEL_WS as DurableObjectNamespace;
+			const stub = ns.get(ns.idFromName("shovel-ws"));
+
+			// Two steps, because the socket handshake and the arbitrary-size
+			// state can't ride the same request: a WS upgrade must be a bodyless
+			// GET, so (1) stage the connection state via RPC (binding-only, not
+			// externally reachable), then (2) forward the ORIGINAL upgrade
+			// request so workerd threads the real socket. The DO matches them by
+			// connection id.
+			try {
+				await (
+					stub as unknown as {
+						prepareUpgrade(state: {
+							id: string;
+							url: string;
+							data: unknown;
+							setCookies: string[];
+						}): Promise<void>;
+					}
+				).prepareUpgrade({
+					id: state.id,
+					url: state.url,
+					data: state.data,
+					setCookies,
+				});
+			} catch (err) {
+				// The DO is unreachable, or the state couldn't be sent: fail the
+				// upgrade with a response rather than an uncaught exception
+				return errorToResponse(err);
+			}
+
+			const forwardHeaders = new Headers(request.headers);
+			forwardHeaders.set("x-shovel-conn-id", state.id);
+			return stub.fetch(
+				new Request(request.url, {method: "GET", headers: forwardHeaders}),
+			);
+		});
 	};
+}
+
+/**
+ * Get the module-level registration singleton.
+ * Used by ShovelWebSocketDO after hibernation wake-up.
+ * @internal
+ */
+export function _getRegistration(): ShovelServiceWorkerRegistration | null {
+	return _registration;
 }
