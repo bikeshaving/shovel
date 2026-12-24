@@ -1,13 +1,14 @@
-import {test, expect, describe} from "bun:test";
+import {Unauthorized} from "@b9g/http-errors";
+import {describe, expect, test} from "bun:test";
+
 import {
-	errorToResponse,
 	createOrderedDispatch,
-	toArrayBuffer,
 	dispatchWebSocketMessage,
+	errorToResponse,
 	ShovelServiceWorkerRegistration,
 	ShovelWebSocketConnection,
+	toArrayBuffer,
 } from "../src/runtime.js";
-import {Unauthorized} from "@b9g/http-errors";
 
 describe("errorToResponse (fail closed)", () => {
 	// MODE is unset in this test process — exactly the production condition
@@ -111,6 +112,7 @@ describe("toArrayBuffer", () => {
 
 describe("async websocket listeners auto-extend", () => {
 	let nextId = 0;
+
 	function makeConnection(): ShovelWebSocketConnection {
 		return new ShovelWebSocketConnection({
 			id: `test-conn-${nextId++}`,
@@ -147,7 +149,7 @@ describe("async websocket listeners auto-extend", () => {
 			await new Promise((r) => setTimeout(r, 10));
 			sawWork = true;
 		});
-		const collected: Promise<unknown>[] = [];
+		const collected: Array<Promise<unknown>> = [];
 		await dispatchWebSocketMessage(registration, makeConnection(), "hi", (p) =>
 			collected.push(p),
 		);

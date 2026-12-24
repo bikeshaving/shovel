@@ -1,10 +1,11 @@
-import {describe, test, expect, beforeEach, afterEach} from "bun:test";
-import {Router} from "@b9g/router";
 import {RequestCookieStore} from "@b9g/platform/runtime";
+import {Router} from "@b9g/router";
+import {afterEach, beforeEach, describe, expect, test} from "bun:test";
+
 import {
+	clearSession,
 	createSession,
 	getSession,
-	clearSession,
 	type OAuth2Tokens,
 } from "../src/index.js";
 import {requireAuth} from "../src/middleware.js";
@@ -31,7 +32,7 @@ afterEach(() => {
 	}
 });
 
-function setCookieStore(store: RequestCookieStore) {
+function setCookieStore(store: RequestCookieStore): void {
 	Object.defineProperty(self, "cookieStore", {
 		value: store,
 		writable: true,
@@ -53,7 +54,7 @@ async function sealedValue(
 	return {value: cookie!.value!, header};
 }
 
-function protectedRouter() {
+function protectedRouter(): Router {
 	const router = new Router();
 	router.use("/dashboard", requireAuth({secret: SECRET}));
 	router
@@ -62,7 +63,7 @@ function protectedRouter() {
 	return router;
 }
 
-async function requestDashboard(cookie?: string) {
+async function requestDashboard(cookie?: string): Promise<Response> {
 	const request = new Request("https://app.test/dashboard", {
 		headers: cookie ? {cookie} : {},
 	});

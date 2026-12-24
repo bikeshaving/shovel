@@ -5,6 +5,8 @@
  * who inspect IDB objects.
  */
 
+/* eslint-disable @b9g/no-exported-symbols -- shared between the modules of this directory, and not exported from the package */
+
 // IDBRequest
 export const kSetSource = Symbol("setSource");
 export const kSetTransaction = Symbol("setTransaction");

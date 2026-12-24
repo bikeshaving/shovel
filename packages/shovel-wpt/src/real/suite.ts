@@ -15,20 +15,23 @@
  * file is given.
  */
 
-import {describe, expect, test} from "bun:test";
-import {join} from "node:path";
 import {existsSync, readFileSync, writeFileSync} from "node:fs";
+import {join} from "node:path";
+
+import {describe, expect, test} from "bun:test";
+
 import {
 	DIRECTORIES,
+	type FileResult,
 	listTests,
 	runTests,
-	type FileResult,
 	type Target,
 } from "./run.js";
 
 interface Expectations {
 	/** Subtests that pass, of those that report a result */
 	summary: {passed: number; subtests: number};
+
 	/** Per test id: a harness status other than OK, and subtests that do not pass */
 	tests: Record<
 		string,
@@ -70,7 +73,10 @@ export function defineSuite(
 	targets: Partial<Record<Target, string>>,
 ): void {
 	const written = new Set<string>();
-	for (const [target, name] of Object.entries(targets) as [Target, string][]) {
+	for (const [target, name] of Object.entries(targets) as Array<[
+		Target,
+		string,
+	]>) {
 		const api = target.split(":")[0] as keyof typeof DIRECTORIES;
 		const directory = DIRECTORIES[api];
 		const ids = listTests(directory);

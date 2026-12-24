@@ -1,7 +1,9 @@
 import * as FS from "fs/promises";
 import {join} from "path";
-import {test, expect} from "bun:test";
+
+import {expect, test} from "bun:test";
 import {Miniflare} from "miniflare";
+
 import {buildForProduction} from "../src/commands/build.js";
 import {copyFixtureToTemp} from "./utils.js";
 
@@ -118,100 +120,116 @@ async function publishViaPubSubDO(mf, channel, data) {
 	await stub.publish(channel, data, null);
 }
 
-test("cross-isolate publish reaches WS subscriber via pubsub DO wake", async () => {
-	await withMiniflare(async ({mf, baseURL}) => {
-		const ws = await openWS(baseURL);
-		try {
-			const got = nextMessage(ws);
-			await publishViaPubSubDO(
-				mf,
-				"room:lobby",
-				JSON.stringify({type: "msg", text: "hello"}),
-			);
-			const data = await got;
-			expect(data).toContain('"text":"hello"');
-		} finally {
-			ws.close();
-		}
-	});
-}, 30000);
+test(
+	"cross-isolate publish reaches WS subscriber via pubsub DO wake",
+	async () => {
+		await withMiniflare(async ({mf, baseURL}) => {
+			const ws = await openWS(baseURL);
+			try {
+				const got = nextMessage(ws);
+				await publishViaPubSubDO(
+					mf,
+					"room:lobby",
+					JSON.stringify({type: "msg", text: "hello"}),
+				);
+				const data = await got;
+				expect(data).toContain('"text":"hello"');
+			} finally {
+				ws.close();
+			}
+		});
+	},
+	30000,
+);
 
-test("publishes from a single source arrive in publish order", async () => {
-	await withMiniflare(async ({mf, baseURL}) => {
-		const ws = await openWS(baseURL);
-		try {
-			const collected = collectMessages(ws, 3, 8000);
-			await publishViaPubSubDO(
-				mf,
-				"room:lobby",
-				JSON.stringify({type: "msg", text: "a"}),
-			);
-			await publishViaPubSubDO(
-				mf,
-				"room:lobby",
-				JSON.stringify({type: "msg", text: "b"}),
-			);
-			await publishViaPubSubDO(
-				mf,
-				"room:lobby",
-				JSON.stringify({type: "msg", text: "c"}),
-			);
-			const msgs = await collected;
-			expect(msgs.map((s) => JSON.parse(s).text)).toEqual(["a", "b", "c"]);
-		} finally {
-			ws.close();
-		}
-	});
-}, 30000);
+test(
+	"publishes from a single source arrive in publish order",
+	async () => {
+		await withMiniflare(async ({mf, baseURL}) => {
+			const ws = await openWS(baseURL);
+			try {
+				const collected = collectMessages(ws, 3, 8000);
+				await publishViaPubSubDO(
+					mf,
+					"room:lobby",
+					JSON.stringify({type: "msg", text: "a"}),
+				);
+				await publishViaPubSubDO(
+					mf,
+					"room:lobby",
+					JSON.stringify({type: "msg", text: "b"}),
+				);
+				await publishViaPubSubDO(
+					mf,
+					"room:lobby",
+					JSON.stringify({type: "msg", text: "c"}),
+				);
+				const msgs = await collected;
+				expect(msgs.map((s) => JSON.parse(s).text)).toEqual(["a", "b", "c"]);
+			} finally {
+				ws.close();
+			}
+		});
+	},
+	30000,
+);
 
-test("WS DO reports stale for a publish when it holds no live sockets", async () => {
-	// `stale: true` is the signal the pubsub DO uses to reap a stale
-	// (channel, doId) registry entry left behind by a subscriber DO that went
-	// away without a clean unsubscribe. A DO with no live sockets must report
-	// it so the registry self-heals.
-	await withMiniflare(async ({mf}) => {
-		const ns = await mf.getDurableObjectNamespace("SHOVEL_WS");
-		const stub = ns.get(ns.idFromName("shovel-ws"));
-		const res = await stub._shovelPublish("room:nobody", "x");
-		expect(res.stale).toBe(true);
-	});
-}, 30000);
+test(
+	"WS DO reports stale for a publish when it holds no live sockets",
+	async () => {
+		// `stale: true` is the signal the pubsub DO uses to reap a stale
+		// (channel, doId) registry entry left behind by a subscriber DO that went
+		// away without a clean unsubscribe. A DO with no live sockets must report
+		// it so the registry self-heals.
+		await withMiniflare(async ({mf}) => {
+			const ns = await mf.getDurableObjectNamespace("SHOVEL_WS");
+			const stub = ns.get(ns.idFromName("shovel-ws"));
+			const res = await stub._shovelPublish("room:nobody", "x");
+			expect(res.stale).toBe(true);
+		});
+	},
+	30000,
+);
 
-test("the control plane is not reachable over fetch", async () => {
-	// The worker forwards any websocket upgrade to these DOs, so their fetch
-	// surface is externally reachable. Control-plane operations must be RPC
-	// only — a fetch-based publish route would let outside clients inject
-	// messages into every subscribed socket.
-	await withMiniflare(async ({mf}) => {
-		const psNs = await mf.getDurableObjectNamespace("SHOVEL_PUBSUB");
-		const psStub = psNs.get(psNs.idFromName("pubsub"));
-		for (const path of ["/publish", "/subscribe", "/unsubscribe"]) {
-			const res = await psStub.fetch(`http://internal${path}`, {
-				method: "POST",
-				headers: {"Content-Type": "application/json"},
-				body: JSON.stringify({channel: "room:a", data: "x", doId: "y"}),
-			});
-			await res.text();
-			expect(res.status).toBeGreaterThanOrEqual(400);
-		}
+test(
+	"the control plane is not reachable over fetch",
+	async () => {
+		// The worker forwards any websocket upgrade to these DOs, so their fetch
+		// surface is externally reachable. Control-plane operations must be RPC
+		// only — a fetch-based publish route would let outside clients inject
+		// messages into every subscribed socket.
+		await withMiniflare(async ({mf}) => {
+			const psNs = await mf.getDurableObjectNamespace("SHOVEL_PUBSUB");
+			const psStub = psNs.get(psNs.idFromName("pubsub"));
+			for (const path of ["/publish", "/subscribe", "/unsubscribe"]) {
+				const res = await psStub.fetch(`http://internal${path}`, {
+					method: "POST",
+					headers: {"Content-Type": "application/json"},
+					body: JSON.stringify({channel: "room:a", data: "x", doId: "y"}),
+				});
+				await res.text();
+				expect(res.status).toBeGreaterThanOrEqual(400);
+			}
 
-		// Last: when workerd rejects the forged upgrade, Miniflare's proxy
-		// connections are reset, and later requests in this process can fail
-		const wsNs = await mf.getDurableObjectNamespace("SHOVEL_WS");
-		const wsStub = wsNs.get(wsNs.idFromName("shovel-ws"));
-		// workerd may reject POST+Upgrade at the HTTP layer (thrown error) or
-		// our fetch may answer with a non-2xx — either way, never an injection.
-		let injected = false;
-		try {
-			const forged = await wsStub.fetch("http://internal/_shovel_publish", {
-				method: "POST",
-				headers: {"Content-Type": "application/json", Upgrade: "websocket"},
-				body: JSON.stringify({channel: "room:a", data: "spoofed"}),
-			});
-			injected = forged.status < 400;
-		} catch (_err) {
-			// Rejected before reaching the DO — also not an injection.
-		}
-		expect(injected).toBe(false);
-	});
-}, 30000);
+			// Last: when workerd rejects the forged upgrade, Miniflare's proxy
+			// connections are reset, and later requests in this process can fail
+			const wsNs = await mf.getDurableObjectNamespace("SHOVEL_WS");
+			const wsStub = wsNs.get(wsNs.idFromName("shovel-ws"));
+			// workerd may reject POST+Upgrade at the HTTP layer (thrown error) or
+			// our fetch may answer with a non-2xx — either way, never an injection.
+			let injected = false;
+			try {
+				const forged = await wsStub.fetch("http://internal/_shovel_publish", {
+					method: "POST",
+					headers: {"Content-Type": "application/json", Upgrade: "websocket"},
+					body: JSON.stringify({channel: "room:a", data: "spoofed"}),
+				});
+				injected = forged.status < 400;
+			} catch (_err) {
+				// Rejected before reaching the DO — also not an injection.
+			}
+			expect(injected).toBe(false);
+		});
+	},
+	30000,
+);

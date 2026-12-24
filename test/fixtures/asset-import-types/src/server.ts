@@ -1,8 +1,10 @@
 // Type assertions for asset imports. A failing assertion is a type error.
-type Equals<A, B> =
-	(<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-		? true
-		: false;
+type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B
+	? 1
+	: 2
+	? true
+	: false;
+
 function assertType<_T extends true>(): void {}
 
 // A .ts file imported as an asset is a URL string

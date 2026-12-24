@@ -1,4 +1,7 @@
-import {test, expect} from "bun:test";
+/* eslint-disable acrocase/acrocase -- connectionID is a field of the pool's WebSocket API */
+
+import {expect, test} from "bun:test";
+
 import {ServiceWorkerPool} from "../src/index.js";
 
 /**
@@ -20,17 +23,17 @@ interface Listener {
 
 class FakeWorker {
 	received: any[];
-	#listeners: Map<string, Set<Listener>>;
-	#terminated: boolean;
+	listeners: Map<string, Set<Listener>>;
+	terminated: boolean;
 
 	constructor() {
 		this.received = [];
-		this.#listeners = new Map();
-		this.#terminated = false;
+		this.listeners = new Map();
+		this.terminated = false;
 	}
 
 	postMessage(msg: any, _transfer?: any[]): void {
-		if (this.#terminated) return;
+		if (this.terminated) return;
 		this.received.push(msg);
 		// Speak the pool's shutdown protocol: without a shutdown-complete
 		// reply, every terminate()/reload() waits out the full graceful
@@ -41,43 +44,40 @@ class FakeWorker {
 	}
 
 	addEventListener(type: string, listener: Listener): void {
-		if (!this.#listeners.has(type)) this.#listeners.set(type, new Set());
-		this.#listeners.get(type)!.add(listener);
+		if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+		this.listeners.get(type)!.add(listener);
 	}
 
 	removeEventListener(type: string, listener: Listener): void {
-		this.#listeners.get(type)?.delete(listener);
+		this.listeners.get(type)?.delete(listener);
 	}
 
 	terminate(): void {
-		this.#terminated = true;
+		this.terminated = true;
 		this.received.push({type: "__terminated__"});
 	}
 
 	/** Simulate the worker posting a message back to the pool. */
 	fireMessage(data: any): void {
-		const ls = this.#listeners.get("message");
+		const ls = this.listeners.get("message");
 		if (!ls) return;
 		for (const l of ls) l({data});
 	}
 }
 
-async function buildPool(fakeWorker: FakeWorker) {
-	const pool = new ServiceWorkerPool(
-		{
-			workerCount: 1,
-			requestTimeout: 5000,
-			createWorker: async () => {
-				// Deliver "ready" on the next macrotask. queueMicrotask would
-				// run before the pool's `addEventListener("message", …)` call
-				// (those land in the createWorker continuation), so the ready
-				// frame would be dropped and init() would hang.
-				setTimeout(() => fakeWorker.fireMessage({type: "ready"}), 0);
-				return fakeWorker as unknown as Worker;
-			},
+async function buildPool(fakeWorker: FakeWorker): Promise<ServiceWorkerPool> {
+	const pool = new ServiceWorkerPool({
+		workerCount: 1,
+		requestTimeout: 5000,
+		createWorker: async () => {
+			// Deliver "ready" on the next macrotask. queueMicrotask would
+			// run before the pool's `addEventListener("message", …)` call
+			// (those land in the createWorker continuation), so the ready
+			// frame would be dropped and init() would hang.
+			setTimeout(() => fakeWorker.fireMessage({type: "ready"}), 0);
+			return fakeWorker as unknown as Worker;
 		},
-		"<unused>",
-	);
+	}, "<unused>");
 	await pool.init();
 	return pool;
 }
@@ -163,14 +163,12 @@ test("reload posts ws:close to active pool-owned connections", async () => {
 	pool.setWebSocketHandlers({
 		sendFrame() {},
 		closeConnection(id, code, reason) {
-			setTimeout(
-				() => pool.sendWebSocketClose(id, code ?? 1000, reason ?? "", false),
-				0,
-			);
+			setTimeout(() =>
+				pool.sendWebSocketClose(id, code ?? 1000, reason ?? "", false), 0);
 		},
 	});
 
-	// reloadWorkers calls #closePooledWebSockets first, then terminates and
+	// reloadWorkers calls closePooledWebSockets first, then terminates and
 	// recreates workers. The createWorker factory we registered on the pool
 	// always returns the original fakeWorker, so the second creation will
 	// succeed too — irrelevant to what this test asserts. We only care that
@@ -225,10 +223,8 @@ test("a throwing platform handler for ws:send or ws:close doesn't escape", async
 		closeConnection(id, code, reason) {
 			attempts.push("close");
 			if (code === 1000) throw new RangeError("invalid close");
-			setTimeout(
-				() => pool.sendWebSocketClose(id, code ?? 1000, reason ?? "", true),
-				0,
-			);
+			setTimeout(() =>
+				pool.sendWebSocketClose(id, code ?? 1000, reason ?? "", true), 0);
 		},
 	});
 

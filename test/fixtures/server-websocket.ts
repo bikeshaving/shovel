@@ -5,9 +5,7 @@ self.addEventListener("fetch", (event) => {
 		return;
 	}
 	event.respondWith(
-		new Response("dev http", {
-			headers: {"content-type": "text/plain"},
-		}),
+		new Response("dev http", {headers: {"content-type": "text/plain"}}),
 	);
 });
 

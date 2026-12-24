@@ -1,6 +1,7 @@
 import {readFileSync} from "fs";
 import {join} from "path";
-import {test, expect, describe} from "bun:test";
+
+import {describe, expect, test} from "bun:test";
 
 /**
  * Guards against dual-platform-file drift in the generated worker templates.

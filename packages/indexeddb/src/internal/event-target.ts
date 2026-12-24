@@ -13,6 +13,7 @@
  * Phase order: capture (root → target's parent) → target → bubble (target's parent → root)
  */
 
+import {assertBrand} from "./brand.js";
 import {kParent} from "./symbols.js";
 
 type Listener = EventListener | EventListenerObject;
@@ -23,13 +24,18 @@ interface ListenerEntry {
 	once: boolean;
 }
 
+const kListeners = Symbol("listeners");
+
+export interface SafeEventTarget {
+	[kListeners]: Map<string, ListenerEntry[]>;
+}
+
 export class SafeEventTarget extends EventTarget {
-	#listeners: Map<string, ListenerEntry[]>;
 	[kParent]!: SafeEventTarget | null;
 
 	constructor() {
 		super();
-		this.#listeners = new Map();
+		this[kListeners] = new Map();
 		this[kParent] = null;
 	}
 
@@ -44,10 +50,11 @@ export class SafeEventTarget extends EventTarget {
 		const signal = typeof options === "object" ? options?.signal : undefined;
 		// An already-aborted signal means the listener is never added.
 		if (signal?.aborted) return;
-		if (!this.#listeners.has(type)) {
-			this.#listeners.set(type, []);
+		assertBrand(this, kListeners);
+		if (!this[kListeners].has(type)) {
+			this[kListeners].set(type, []);
 		}
-		const entries = this.#listeners.get(type)!;
+		const entries = this[kListeners].get(type)!;
 		// Per spec: adding same listener+capture is a no-op
 		if (entries.some((e) => e.listener === listener && e.capture === capture)) {
 			return;
@@ -70,7 +77,8 @@ export class SafeEventTarget extends EventTarget {
 	): void {
 		if (!listener) return;
 		const capture = typeof options === "boolean" ? options : !!options?.capture;
-		const entries = this.#listeners.get(type);
+		assertBrand(this, kListeners);
+		const entries = this[kListeners].get(type);
 		if (!entries) return;
 		const idx = entries.findIndex(
 			(e) => e.listener === listener && e.capture === capture,
@@ -123,7 +131,7 @@ export class SafeEventTarget extends EventTarget {
 				value: ancestor,
 				configurable: true,
 			});
-			SafeEventTarget.#fireListeners(ancestor, event, true);
+			fireListeners(ancestor, event, true);
 			if ((event as any)._stopPropagation) {
 				return !event.defaultPrevented;
 			}
@@ -134,7 +142,7 @@ export class SafeEventTarget extends EventTarget {
 			value: this,
 			configurable: true,
 		});
-		SafeEventTarget.#fireListeners(this, event, null);
+		fireListeners(this, event, null);
 		if ((event as any)._stopPropagation) {
 			return !event.defaultPrevented;
 		}
@@ -146,7 +154,7 @@ export class SafeEventTarget extends EventTarget {
 					value: ancestor,
 					configurable: true,
 				});
-				SafeEventTarget.#fireListeners(ancestor, event, false);
+				fireListeners(ancestor, event, false);
 				if ((event as any)._stopPropagation) {
 					break;
 				}
@@ -155,39 +163,39 @@ export class SafeEventTarget extends EventTarget {
 
 		return !event.defaultPrevented;
 	}
+}
 
-	/**
-	 * Fire listeners on a target.
-	 * @param captureFilter true = capture only, false = non-capture only, null = all
-	 */
-	static #fireListeners(
-		target: SafeEventTarget,
-		event: Event,
-		captureFilter: boolean | null,
-	): void {
-		const entries = target.#listeners.get(event.type);
-		if (!entries) return;
-		// Snapshot to handle removal during iteration
-		for (const entry of [...entries]) {
-			if ((event as any)._stopImmediate) break;
-			if (captureFilter !== null && entry.capture !== captureFilter) continue;
-			// Per spec, a `once` listener is removed before it is invoked.
-			if (entry.once) {
-				const idx = entries.indexOf(entry);
-				if (idx >= 0) entries.splice(idx, 1);
+/**
+ * Fire listeners on a target.
+ * @param captureFilter true = capture only, false = non-capture only, null = all
+ */
+function fireListeners(
+	target: SafeEventTarget,
+	event: Event,
+	captureFilter: boolean | null,
+): void {
+	const entries = target[kListeners].get(event.type);
+	if (!entries) return;
+	// Snapshot to handle removal during iteration
+	for (const entry of [...entries]) {
+		if ((event as any)._stopImmediate) break;
+		if (captureFilter !== null && entry.capture !== captureFilter) continue;
+		// Per spec, a `once` listener is removed before it is invoked.
+		if (entry.once) {
+			const idx = entries.indexOf(entry);
+			if (idx >= 0) entries.splice(idx, 1);
+		}
+		try {
+			const fn = entry.listener;
+			if (typeof fn === "function") {
+				fn.call(target, event);
+			} else {
+				fn.handleEvent(event);
 			}
-			try {
-				const fn = entry.listener;
-				if (typeof fn === "function") {
-					fn.call(target, event);
-				} else {
-					fn.handleEvent(event);
-				}
-			} catch (_error) {
-				// Errors in event handlers are absorbed (browser behavior).
-				// Track that an error occurred for fire-error/success-event spec behavior.
-				(event as any)._dispatchHadError = true;
-			}
+		} catch (_error) {
+			// Errors in event handlers are absorbed (browser behavior).
+			// Track that an error occurred for fire-error/success-event spec behavior.
+			(event as any)._dispatchHadError = true;
 		}
 	}
 }

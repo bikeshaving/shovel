@@ -28,9 +28,9 @@
  * before the backend is invoked.
  */
 
-import {DurableObject} from "cloudflare:workers";
 import type {BroadcastChannelBackend} from "@b9g/platform/runtime";
 import {getLogger} from "@logtape/logtape";
+import {DurableObject} from "cloudflare:workers";
 
 /**
  * RPC surfaces. Control-plane operations use Durable Object RPC methods, not
@@ -105,16 +105,24 @@ export function _dispatchPubSubMessage(channel: string, data: unknown): void {
 // BACKEND (used by Worker / DO isolates)
 // ============================================================================
 
-export class CloudflarePubSubBackend implements BroadcastChannelBackend {
-	#ns: DurableObjectNamespace;
-	#subscriberId: string | null;
-	#instanceId: string;
-	#callbacks: Map<string, Set<(data: unknown) => void>>;
+const kNs = Symbol("ns");
+const kSubscriberId = Symbol("subscriberId");
+const kInstanceId = Symbol("instanceId");
+const kCallbacks = Symbol("callbacks");
+const kWS = Symbol("ws");
+const kWSReady = Symbol("wsReady");
 
+export interface CloudflarePubSubBackend {
+	[kNs]: DurableObjectNamespace;
+	[kSubscriberId]: string | null;
+	[kInstanceId]: string;
+	[kCallbacks]: Map<string, Set<(data: unknown) => void>>;
 	// Non-DO mode only: held-open WS to pubsub DO for receive.
-	#ws: WebSocket | null;
-	#wsReady: Promise<void> | null;
+	[kWS]: WebSocket | null;
+	[kWSReady]: Promise<void> | null;
+}
 
+export class CloudflarePubSubBackend implements BroadcastChannelBackend {
 	/**
 	 * @param ns - The SHOVEL_PUBSUB DurableObjectNamespace binding.
 	 * @param subscriberId - This isolate's addressable Durable Object ID
@@ -124,27 +132,17 @@ export class CloudflarePubSubBackend implements BroadcastChannelBackend {
 	 *   pubsub DO instead of fetch-based wake.
 	 */
 	constructor(ns: DurableObjectNamespace, subscriberId: string | null = null) {
-		this.#ns = ns;
-		this.#subscriberId = subscriberId;
-		this.#instanceId = crypto.randomUUID();
-		this.#callbacks = new Map();
-		this.#ws = null;
-		this.#wsReady = null;
-	}
-
-	#stub() {
-		const id = this.#ns.idFromName("pubsub");
-		return this.#ns.get(id);
-	}
-
-	/** Tag publishes so each receiver can skip its own messages. */
-	#sender(): string {
-		return this.#subscriberId ?? this.#instanceId;
+		this[kNs] = ns;
+		this[kSubscriberId] = subscriberId;
+		this[kInstanceId] = crypto.randomUUID();
+		this[kCallbacks] = new Map();
+		this[kWS] = null;
+		this[kWSReady] = null;
 	}
 
 	publish(channelName: string, data: unknown): void {
-		const stub = this.#stub() as unknown as PubSubDORpc;
-		stub.publish(channelName, data, this.#sender()).catch((err) => {
+		const stub = getStub(this) as unknown as PubSubDORpc;
+		stub.publish(channelName, data, getSender(this)).catch((err) => {
 			logger.error("PubSub publish failed: {error}", {error: err});
 		});
 	}
@@ -162,14 +160,14 @@ export class CloudflarePubSubBackend implements BroadcastChannelBackend {
 		cbs.add(callback);
 
 		// Track in our own per-instance map so dispose() can clean up.
-		let mine = this.#callbacks.get(channelName);
+		let mine = this[kCallbacks].get(channelName);
 		if (!mine) {
 			mine = new Set();
-			this.#callbacks.set(channelName, mine);
+			this[kCallbacks].set(channelName, mine);
 		}
 		mine.add(callback);
 
-		if (this.#subscriberId) {
+		if (this[kSubscriberId]) {
 			// DO mode: register with the pubsub DO unconditionally — NOT gated
 			// on isFirstForChannel. localCallbacks is shared by every backend
 			// instance in the isolate, so a first-only gate means a second
@@ -177,113 +175,127 @@ export class CloudflarePubSubBackend implements BroadcastChannelBackend {
 			// its own registration and permanently misses cross-isolate
 			// publishes. Registration is chained per channel and idempotent
 			// server-side, so re-asserting is cheap and self-healing.
-			this.#postRegistration("subscribe", channelName);
+			postRegistration(this, "subscribe", channelName);
 		} else if (isFirstForChannel) {
 			// Non-DO mode: open the held-open receive WebSocket on demand.
-			this.#ensureWS();
+			ensureWS(this);
 		}
 
 		return () => {
 			cbs!.delete(callback);
 			mine!.delete(callback);
-			if (mine!.size === 0) this.#callbacks.delete(channelName);
+			if (mine!.size === 0) this[kCallbacks].delete(channelName);
 			if (cbs!.size === 0) {
 				localCallbacks.delete(channelName);
-				if (this.#subscriberId) {
-					this.#postRegistration("unsubscribe", channelName);
+				if (this[kSubscriberId]) {
+					postRegistration(this, "unsubscribe", channelName);
 				}
 			}
 		};
 	}
 
-	#postRegistration(op: "subscribe" | "unsubscribe", channel: string): void {
-		const doId = this.#subscriberId;
-		if (!doId) return;
-		// Chain per channel: an unsubscribe followed by a resubscribe (last
-		// connection closes, new one opens) must reach the registry in that
-		// order — two independent fire-and-forget stub calls can arrive
-		// swapped and permanently deregister a live subscriber.
-		const prev = registrationOps.get(channel) ?? Promise.resolve();
-		const next = prev.then(async () => {
-			const stub = this.#stub() as unknown as PubSubDORpc;
-			await (op === "subscribe"
-				? stub.subscribe(channel, doId)
-				: stub.unsubscribe(channel, doId));
-		});
-		const tracked = next.catch((err) => {
-			logger.error("PubSub {op} failed: {error}", {op, error: err});
-		});
-		registrationOps.set(channel, tracked);
-		// Drop the tail once settled so dynamic channel names don't accumulate
-		// one map entry per channel for the isolate's lifetime.
-		void tracked.finally(() => {
-			if (registrationOps.get(channel) === tracked) {
-				registrationOps.delete(channel);
-			}
-		});
-	}
-
-	#ensureWS(): void {
-		if (this.#wsReady) return;
-		this.#wsReady = this.#connectWS().catch((err) => {
-			logger.error("PubSub receive-WS failed: {error}", {error: err});
-			this.#wsReady = null;
-		});
-	}
-
-	async #connectWS(): Promise<void> {
-		const stub = this.#stub();
-		const response = await stub.fetch("http://internal/subscribe", {
-			headers: {Upgrade: "websocket"},
-		});
-		const ws = (response as any).webSocket as WebSocket | undefined;
-		if (!ws) throw new Error("WebSocket upgrade to PubSub DO failed");
-		ws.accept();
-		this.#ws = ws;
-		ws.addEventListener("message", (ev: MessageEvent) => {
-			try {
-				const {channel, data, sender} = JSON.parse(ev.data as string) as {
-					channel: string;
-					data: unknown;
-					sender: string;
-				};
-				// Skip echo of our own publishes.
-				if (sender === this.#instanceId) return;
-				_dispatchPubSubMessage(channel, data);
-			} catch (err) {
-				logger.debug("Failed to parse pubsub WS message: {error}", {
-					error: err,
-				});
-			}
-		});
-	}
-
 	async dispose(): Promise<void> {
 		// Best-effort unsubscribe per active channel before clearing local state.
-		if (this.#subscriberId) {
-			for (const channel of this.#callbacks.keys()) {
-				this.#postRegistration("unsubscribe", channel);
+		if (this[kSubscriberId]) {
+			for (const channel of this[kCallbacks].keys()) {
+				postRegistration(this, "unsubscribe", channel);
 			}
 		}
 		// Drop our own callbacks from the shared localCallbacks map.
-		for (const [channel, mine] of this.#callbacks) {
+		for (const [channel, mine] of this[kCallbacks]) {
 			const shared = localCallbacks.get(channel);
 			if (!shared) continue;
 			for (const cb of mine) shared.delete(cb);
 			if (shared.size === 0) localCallbacks.delete(channel);
 		}
-		this.#callbacks.clear();
+		this[kCallbacks].clear();
 		// Close the receive WS if we opened one (non-DO mode).
-		if (this.#ws) {
+		if (this[kWS]) {
 			try {
-				this.#ws.close();
+				this[kWS].close();
 			} catch (_err) {
 				/* best-effort */
 			}
-			this.#ws = null;
-			this.#wsReady = null;
+			this[kWS] = null;
+			this[kWSReady] = null;
 		}
 	}
+}
+
+function getStub(
+	backend: CloudflarePubSubBackend,
+): ReturnType<DurableObjectNamespace["get"]> {
+	const id = backend[kNs].idFromName("pubsub");
+	return backend[kNs].get(id);
+}
+
+/** Tag publishes so each receiver can skip its own messages. */
+function getSender(backend: CloudflarePubSubBackend): string {
+	return backend[kSubscriberId] ?? backend[kInstanceId];
+}
+
+function postRegistration(
+	backend: CloudflarePubSubBackend,
+	op: "subscribe" | "unsubscribe",
+	channel: string,
+): void {
+	const doId = backend[kSubscriberId];
+	if (!doId) return;
+	// Chain per channel: an unsubscribe followed by a resubscribe (last
+	// connection closes, new one opens) must reach the registry in that
+	// order — two independent fire-and-forget stub calls can arrive
+	// swapped and permanently deregister a live subscriber.
+	const prev = registrationOps.get(channel) ?? Promise.resolve();
+	const next = prev.then(async () => {
+		const stub = getStub(backend) as unknown as PubSubDORpc;
+		await (op === "subscribe"
+			? stub.subscribe(channel, doId)
+			: stub.unsubscribe(channel, doId));
+	});
+	const tracked = next.catch((err) => {
+		logger.error("PubSub {op} failed: {error}", {op, error: err});
+	});
+	registrationOps.set(channel, tracked);
+	// Drop the tail once settled so dynamic channel names don't accumulate
+	// one map entry per channel for the isolate's lifetime.
+	void tracked.finally(() => {
+		if (registrationOps.get(channel) === tracked) {
+			registrationOps.delete(channel);
+		}
+	});
+}
+
+function ensureWS(backend: CloudflarePubSubBackend): void {
+	if (backend[kWSReady]) return;
+	backend[kWSReady] = connectWS(backend).catch((err) => {
+		logger.error("PubSub receive-WS failed: {error}", {error: err});
+		backend[kWSReady] = null;
+	});
+}
+
+async function connectWS(backend: CloudflarePubSubBackend): Promise<void> {
+	const stub = getStub(backend);
+	const response = await stub.fetch("http://internal/subscribe", {
+		headers: {Upgrade: "websocket"},
+	});
+	const ws = (response as any).webSocket as WebSocket | undefined;
+	if (!ws) throw new Error("WebSocket upgrade to PubSub DO failed");
+	ws.accept();
+	backend[kWS] = ws;
+	ws.addEventListener("message", (ev: MessageEvent) => {
+		try {
+			const {channel, data, sender} = JSON.parse(ev.data as string) as {
+				channel: string;
+				data: unknown;
+				sender: string;
+			};
+			// Skip echo of our own publishes.
+			if (sender === backend[kInstanceId]) return;
+			_dispatchPubSubMessage(channel, data);
+		} catch (err) {
+			logger.debug("Failed to parse pubsub WS message: {error}", {error: err});
+		}
+	});
 }
 
 // ============================================================================
@@ -294,60 +306,41 @@ interface PubSubEnv {
 	SHOVEL_WS?: DurableObjectNamespace;
 }
 
-export class ShovelPubSubDO extends DurableObject {
+const kSubscribers = Symbol("subscribers");
+const kPendingByDoId = Symbol("pendingByDoId");
+const kGenerations = Symbol("generations");
+const kHydrated = Symbol("hydrated");
+
+export interface ShovelPubSubDO {
 	/** channel → set of subscriber DO ID strings. */
-	#subscribers: Map<string, Set<string>>;
+	[kSubscribers]: Map<string, Set<string>>;
+
 	/** Per-target promise chain so each subscriber sees publishes in order. */
-	#pendingByDoId: Map<string, Promise<unknown>>;
+	[kPendingByDoId]: Map<string, Promise<unknown>>;
+
 	/**
 	 * (channel, doId) -> generation, bumped on every subscribe. A prune is
 	 * only honored if the entry's generation still matches the one captured
 	 * when the publish was issued — a re-subscribe that lands while a
 	 * stale-reporting publish is in flight must not be deleted by it.
 	 */
-	#generations: Map<string, number>;
-	/** Hydration state: ensure we read from storage before serving traffic. */
-	#hydrated: Promise<void> | null;
+	[kGenerations]: Map<string, number>;
 
+	/** Hydration state: ensure we read from storage before serving traffic. */
+	[kHydrated]: Promise<void> | null;
+}
+
+export class ShovelPubSubDO extends DurableObject {
 	constructor(ctx: DurableObjectState, env: PubSubEnv) {
 		super(ctx, env as any);
-		this.#subscribers = new Map();
-		this.#pendingByDoId = new Map();
-		this.#generations = new Map();
-		this.#hydrated = null;
-	}
-
-	async #hydrate(): Promise<void> {
-		if (this.#hydrated) return this.#hydrated;
-		// A rejected hydration must not be memoized: one transient
-		// storage.list() failure would otherwise brick every later
-		// subscribe/publish for the isolate's lifetime (mirrors
-		// ShovelWebSocketDO.#ensureRuntime).
-		const p = (async () => {
-			const all = await this.ctx.storage.list<unknown>({prefix: SUB_PREFIX});
-			for (const key of all.keys()) {
-				const rest = key.slice(SUB_PREFIX.length);
-				const sep = rest.indexOf(SUB_SEP);
-				if (sep < 0) continue;
-				const channel = rest.slice(0, sep);
-				const doId = rest.slice(sep + 1);
-				let set = this.#subscribers.get(channel);
-				if (!set) {
-					set = new Set();
-					this.#subscribers.set(channel, set);
-				}
-				set.add(doId);
-			}
-		})();
-		this.#hydrated = p;
-		p.catch(() => {
-			if (this.#hydrated === p) this.#hydrated = null;
-		});
-		return p;
+		this[kSubscribers] = new Map();
+		this[kPendingByDoId] = new Map();
+		this[kGenerations] = new Map();
+		this[kHydrated] = null;
 	}
 
 	async fetch(request: Request): Promise<Response> {
-		await this.#hydrate();
+		await hydrate(this);
 
 		// The ONLY fetch surface: the held-open receive WebSocket for non-DO
 		// subscribers. All control-plane operations (subscribe/unsubscribe/
@@ -365,13 +358,13 @@ export class ShovelPubSubDO extends DurableObject {
 	}
 
 	async subscribe(channel: string, doId: string): Promise<void> {
-		await this.#hydrate();
+		await hydrate(this);
 		const key = subKey(channel, doId);
-		this.#generations.set(key, (this.#generations.get(key) ?? 0) + 1);
-		let set = this.#subscribers.get(channel);
+		this[kGenerations].set(key, (this[kGenerations].get(key) ?? 0) + 1);
+		let set = this[kSubscribers].get(channel);
 		if (!set) {
 			set = new Set();
-			this.#subscribers.set(channel, set);
+			this[kSubscribers].set(channel, set);
 		}
 		if (!set.has(doId)) {
 			set.add(doId);
@@ -380,11 +373,11 @@ export class ShovelPubSubDO extends DurableObject {
 	}
 
 	async unsubscribe(channel: string, doId: string): Promise<void> {
-		await this.#hydrate();
-		const set = this.#subscribers.get(channel);
+		await hydrate(this);
+		const set = this[kSubscribers].get(channel);
 		if (set?.delete(doId)) {
-			if (set.size === 0) this.#subscribers.delete(channel);
-			this.#generations.delete(subKey(channel, doId));
+			if (set.size === 0) this[kSubscribers].delete(channel);
+			this[kGenerations].delete(subKey(channel, doId));
 			await this.ctx.storage.delete(subKey(channel, doId));
 		}
 	}
@@ -394,8 +387,8 @@ export class ShovelPubSubDO extends DurableObject {
 		data: unknown,
 		sender: string | null,
 	): Promise<void> {
-		await this.#hydrate();
-		const set = this.#subscribers.get(channel);
+		await hydrate(this);
+		const set = this[kSubscribers].get(channel);
 		if (set) {
 			const wsNs = (this.env as PubSubEnv).SHOVEL_WS;
 			if (!wsNs) {
@@ -403,7 +396,7 @@ export class ShovelPubSubDO extends DurableObject {
 			} else {
 				for (const doId of set) {
 					if (doId === sender) continue;
-					this.#scheduleDelivery(wsNs, doId, channel, data);
+					scheduleDelivery(this, wsNs, doId, channel, data);
 				}
 			}
 		}
@@ -424,89 +417,6 @@ export class ShovelPubSubDO extends DurableObject {
 		}
 	}
 
-	#scheduleDelivery(
-		wsNs: DurableObjectNamespace,
-		doId: string,
-		channel: string,
-		data: unknown,
-	): void {
-		const generation = this.#generations.get(subKey(channel, doId)) ?? 0;
-		const prev = this.#pendingByDoId.get(doId) ?? Promise.resolve();
-		const next = prev
-			.then(async () => {
-				let stub;
-				try {
-					stub = wsNs.get(wsNs.idFromString(doId));
-				} catch (err) {
-					// Malformed id can never address a DO — drop it permanently.
-					logger.warn("Pruning malformed pubsub subscriber {doId}: {error}", {
-						doId,
-						error: err,
-					});
-					await this.#pruneSubscriber(channel, doId, generation);
-					return;
-				}
-				try {
-					const res = await (stub as unknown as WebSocketDORpc)._shovelPublish(
-						channel,
-						data,
-					);
-					// stale = the subscriber DO woke, rehydrated, and found it has
-					// no live sockets at all — a stale entry left by a DO that was
-					// evicted/crashed without a clean unsubscribe. Reap it.
-					// Transport errors (caught below) are left intact, since those
-					// are usually transient.
-					if (res.stale) {
-						await this.#pruneSubscriber(channel, doId, generation);
-					}
-				} catch (err) {
-					logger.error("PubSub downstream fetch to {doId} failed: {error}", {
-						doId,
-						error: err,
-					});
-				}
-			})
-			.finally(() => {
-				// Drop the chain head when we're caught up to avoid unbounded
-				// map growth; if more publishes arrive, a fresh entry is created.
-				if (this.#pendingByDoId.get(doId) === next) {
-					this.#pendingByDoId.delete(doId);
-				}
-			});
-		this.#pendingByDoId.set(doId, next);
-		this.ctx.waitUntil(next);
-	}
-
-	/**
-	 * Remove a stale (channel, doId) entry from the in-memory registry and
-	 * persisted storage. Called when a subscriber DO is found to no longer hold
-	 * a subscriber for the channel (or its id is unaddressable), so future
-	 * publishes stop waking a dead DO.
-	 */
-	async #pruneSubscriber(
-		channel: string,
-		doId: string,
-		generation: number,
-	): Promise<void> {
-		// A re-subscribe that landed after this publish was issued bumped the
-		// generation — the stale report describes a state that no longer
-		// exists, and honoring it would deregister a live subscriber that
-		// never re-asserts (isFirstForChannel gates re-registration).
-		if ((this.#generations.get(subKey(channel, doId)) ?? 0) !== generation) {
-			return;
-		}
-		this.#generations.delete(subKey(channel, doId));
-		const set = this.#subscribers.get(channel);
-		if (set?.delete(doId)) {
-			if (set.size === 0) this.#subscribers.delete(channel);
-			await this.ctx.storage.delete(subKey(channel, doId));
-			logger.info("Pruned stale pubsub subscriber {doId} from {channel}", {
-				doId,
-				channel,
-			});
-		}
-	}
-
 	// Hibernation API hooks. We don't act on inbound frames or close events
 	// from the receive sockets — they're a one-way push channel — but workerd
 	// requires the DO class to implement these when sockets are accepted.
@@ -523,5 +433,119 @@ export class ShovelPubSubDO extends DurableObject {
 
 	async webSocketError(): Promise<void> {
 		// hibernation API handles cleanup
+	}
+}
+
+async function hydrate(pubsub: ShovelPubSubDO): Promise<void> {
+	if (pubsub[kHydrated]) return pubsub[kHydrated];
+	// A rejected hydration must not be memoized: one transient
+	// storage.list() failure would otherwise brick every later
+	// subscribe/publish for the isolate's lifetime (mirrors
+	// ensureRuntime in websocket-do.ts).
+	const p = (async () => {
+		const all = await pubsub.ctx.storage.list<unknown>({prefix: SUB_PREFIX});
+		for (const key of all.keys()) {
+			const rest = key.slice(SUB_PREFIX.length);
+			const sep = rest.indexOf(SUB_SEP);
+			if (sep < 0) continue;
+			const channel = rest.slice(0, sep);
+			const doId = rest.slice(sep + 1);
+			let set = pubsub[kSubscribers].get(channel);
+			if (!set) {
+				set = new Set();
+				pubsub[kSubscribers].set(channel, set);
+			}
+			set.add(doId);
+		}
+	})();
+	pubsub[kHydrated] = p;
+	p.catch(() => {
+		if (pubsub[kHydrated] === p) pubsub[kHydrated] = null;
+	});
+	return p;
+}
+
+function scheduleDelivery(
+	pubsub: ShovelPubSubDO,
+	wsNs: DurableObjectNamespace,
+	doId: string,
+	channel: string,
+	data: unknown,
+): void {
+	const generation = pubsub[kGenerations].get(subKey(channel, doId)) ?? 0;
+	const prev = pubsub[kPendingByDoId].get(doId) ?? Promise.resolve();
+	const next = prev
+		.then(async () => {
+			let stub;
+			try {
+				stub = wsNs.get(wsNs.idFromString(doId));
+			} catch (err) {
+				// Malformed id can never address a DO — drop it permanently.
+				logger.warn("Pruning malformed pubsub subscriber {doId}: {error}", {
+					doId,
+					error: err,
+				});
+				await pruneSubscriber(pubsub, channel, doId, generation);
+				return;
+			}
+			try {
+				const res = await (stub as unknown as WebSocketDORpc)._shovelPublish(
+					channel,
+					data,
+				);
+				// stale = the subscriber DO woke, rehydrated, and found it has
+				// no live sockets at all — a stale entry left by a DO that was
+				// evicted/crashed without a clean unsubscribe. Reap it.
+				// Transport errors (caught below) are left intact, since those
+				// are usually transient.
+				if (res.stale) {
+					await pruneSubscriber(pubsub, channel, doId, generation);
+				}
+			} catch (err) {
+				logger.error("PubSub downstream fetch to {doId} failed: {error}", {
+					doId,
+					error: err,
+				});
+			}
+		})
+		.finally(() => {
+			// Drop the chain head when we're caught up to avoid unbounded
+			// map growth; if more publishes arrive, a fresh entry is created.
+			if (pubsub[kPendingByDoId].get(doId) === next) {
+				pubsub[kPendingByDoId].delete(doId);
+			}
+		});
+	pubsub[kPendingByDoId].set(doId, next);
+	pubsub.ctx.waitUntil(next);
+}
+
+/**
+ * Remove a stale (channel, doId) entry from the in-memory registry and
+ * persisted storage. Called when a subscriber DO is found to no longer hold
+ * a subscriber for the channel (or its id is unaddressable), so future
+ * publishes stop waking a dead DO.
+ */
+async function pruneSubscriber(
+	pubsub: ShovelPubSubDO,
+	channel: string,
+	doId: string,
+	generation: number,
+): Promise<void> {
+	// A re-subscribe that landed after this publish was issued bumped the
+	// generation — the stale report describes a state that no longer
+	// exists, and honoring it would deregister a live subscriber that
+	// never re-asserts (isFirstForChannel gates re-registration).
+	if ((pubsub[kGenerations].get(subKey(channel, doId)) ?? 0) !== generation) {
+		return;
+	}
+	pubsub[kGenerations].delete(subKey(channel, doId));
+	const set = pubsub[kSubscribers].get(channel);
+	if (set?.delete(doId)) {
+		if (set.size === 0) pubsub[kSubscribers].delete(channel);
+		await pubsub.ctx.storage.delete(subKey(channel, doId));
+		logger.info("Pruned stale pubsub subscriber {doId} from {channel}", {
+			doId,
+			channel,
+		});
 	}
 }

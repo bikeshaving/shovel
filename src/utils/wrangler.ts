@@ -15,6 +15,7 @@
 import * as FS from "fs";
 import {dirname, isAbsolute, join, relative, resolve, sep} from "path";
 import {isDeepStrictEqual} from "util";
+
 import {getLogger} from "@logtape/logtape";
 import * as JSONC from "jsonc-parser";
 import * as TOML from "smol-toml";
@@ -29,13 +30,16 @@ const logger = getLogger(["shovel", "build"]);
 export interface WranglerDesired {
 	main: string;
 	compatibilityDate: string;
+
 	/** Flags the worker needs present in compatibility_flags */
 	compatibilityFlags: string[];
 	assets: {
 		directory: string;
 		binding: string;
+
 		/** Set when a directory is served over the ASSETS binding */
 		htmlHandling: "none" | null;
+
 		/**
 		 * False when the build has no static assets and the user configured no
 		 * directory over ASSETS. A config without assets is then complete.
@@ -46,6 +50,7 @@ export interface WranglerDesired {
 
 export interface WranglerAction {
 	kind: "add" | "notice";
+
 	/** Human-readable, e.g. `[assets] html_handling = "none"` */
 	description: string;
 }
@@ -53,13 +58,17 @@ export interface WranglerAction {
 export interface WranglerSyncResult {
 	/** Config file path, or the path that would be created */
 	path: string;
+
 	/** True when no config existed and a scaffold is involved */
 	created: boolean;
+
 	/** True when `save` was set and the file was written */
 	wrote: boolean;
+
 	/** Why the additions can't be written, or null when they can */
 	blocked: string | null;
 	actions: WranglerAction[];
+
 	/** The full contents that were (or would be) written; null if no changes */
 	contents: string | null;
 }
@@ -114,17 +123,14 @@ export function usesAssetsDirectory(
  * @param configDir - Directory of the wrangler config; wrangler resolves the
  * paths in the file against it.
  */
-export function computeDesired({
-	configDir,
-	outDir,
-	assetsDirectory,
-	assetsRequired = true,
-}: {
-	configDir: string;
-	outDir: string;
-	assetsDirectory: boolean;
-	assetsRequired?: boolean;
-}): WranglerDesired {
+export function computeDesired(
+	{configDir, outDir, assetsDirectory, assetsRequired = true}: {
+		configDir: string;
+		outDir: string;
+		assetsDirectory: boolean;
+		assetsRequired?: boolean;
+	},
+): WranglerDesired {
 	const rel = (p: string) => relative(configDir, p).split("\\").join("/");
 	return {
 		main: rel(join(outDir, "server", "worker.js")),
@@ -179,9 +185,8 @@ function assetsSettings(desired: WranglerDesired): AssetsTable {
 
 /** These values are written the same way in TOML and JSON. */
 function formatEntries(table: AssetsTable, separator: string): string[] {
-	return Object.entries(table).map(
-		([key, value]) => `${key}${separator}${JSON.stringify(value)}`,
-	);
+	return Object.entries(table)
+		.map(([key, value]) => `${key}${separator}${JSON.stringify(value)}`);
 }
 
 function describe(addition: Addition, format: ConfigFormat): string {
@@ -382,7 +387,7 @@ function insertLines(
 	return null;
 }
 
-function editToml(raw: string, additions: Addition[]): string | null {
+function editTOML(raw: string, additions: Addition[]): string | null {
 	const eol = detectEOL(raw);
 	const topLevel = additions.filter((a) => !a.table && !isTable(a.value));
 	const tables = additions.filter((a) => !a.table && isTable(a.value));
@@ -427,17 +432,14 @@ function editToml(raw: string, additions: Addition[]): string | null {
 		if (contents !== "" && !/\n\r?\n$/.test(contents)) {
 			contents += eol;
 		}
-		contents += [
-			`[${key}]`,
-			...formatEntries(value as AssetsTable, " = "),
-			"",
-		].join(eol);
+		contents +=
+			[`[${key}]`, ...formatEntries(value as AssetsTable, " = "), ""].join(eol);
 	}
 
 	return contents;
 }
 
-export function scaffoldToml(desired: WranglerDesired, name: string): string {
+export function scaffoldTOML(desired: WranglerDesired, name: string): string {
 	return [
 		`name = ${JSON.stringify(name)}`,
 		`main = ${JSON.stringify(desired.main)}`,
@@ -491,10 +493,9 @@ function insertProperties(
 ): string {
 	const eol = detectEOL(raw);
 	const print = ({key, value}: Addition, indent: string | null) => {
-		const text =
-			indent !== null && isTable(value)
-				? JSON.stringify(value, null, indentUnit).replace(/\n/g, eol + indent)
-				: JSON.stringify(value);
+		const text = indent !== null && isTable(value)
+			? JSON.stringify(value, null, indentUnit).replace(/\n/g, eol + indent)
+			: JSON.stringify(value);
 		return `${JSON.stringify(key)}: ${text}`;
 	};
 
@@ -560,7 +561,8 @@ function insertProperties(
 }
 
 function editJsonc(raw: string, additions: Addition[]): string | null {
-	const firstProperty = JSONC.parseTree(raw, [], JSONC_OPTIONS)?.children?.[0];
+	const {children} = JSONC.parseTree(raw, [], JSONC_OPTIONS) ?? {};
+	const firstProperty = children?.[0];
 	const indentUnit =
 		(firstProperty && indentAt(raw, firstProperty.offset)) || "  ";
 
@@ -586,7 +588,7 @@ function editJsonc(raw: string, additions: Addition[]): string | null {
 // ============================================================================
 
 const FORMATS = {
-	toml: {parse: TOML.parse as (raw: string) => ConfigObject, edit: editToml},
+	toml: {parse: TOML.parse as (raw: string) => ConfigObject, edit: editTOML},
 	json: {parse: parseJsonc, edit: editJsonc},
 };
 
@@ -662,21 +664,19 @@ function replaceFile(path: string, contents: string): void {
  * Returns the additions (and notices for user-set values we won't touch);
  * with `save`, missing keys are written — existing values are never changed.
  */
-export function syncWranglerConfig({
-	projectRoot,
-	configPath = findWranglerConfig(projectRoot),
-	desired,
-	save,
-}: {
-	projectRoot: string;
-	/** From findWranglerConfig(); null when the project has no config */
-	configPath?: string | null;
-	desired: WranglerDesired;
-	save: boolean;
-}): WranglerSyncResult {
+export function syncWranglerConfig(
+	{projectRoot, configPath = findWranglerConfig(projectRoot), desired, save}: {
+		projectRoot: string;
+
+		/** From findWranglerConfig(); null when the project has no config */
+		configPath?: string | null;
+		desired: WranglerDesired;
+		save: boolean;
+	},
+): WranglerSyncResult {
 	if (configPath === null) {
 		const scaffoldPath = join(projectRoot, "wrangler.toml");
-		const contents = scaffoldToml(desired, workerName(projectRoot));
+		const contents = scaffoldTOML(desired, workerName(projectRoot));
 		// Not a config, but something: a link to a missing file, or a directory
 		const taken = FS.lstatSync(scaffoldPath, {throwIfNoEntry: false});
 		if (save && !taken) {
@@ -730,10 +730,7 @@ export function syncWranglerConfig({
 
 	const {additions, notices} = planAdditions(config, desired);
 	for (const addition of additions) {
-		result.actions.push({
-			kind: "add",
-			description: describe(addition, format),
-		});
+		result.actions.push({kind: "add", description: describe(addition, format)});
 	}
 	for (const description of notices) {
 		result.actions.push({kind: "notice", description});

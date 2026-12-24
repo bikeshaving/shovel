@@ -1,8 +1,9 @@
 import {describe, expect, it} from "bun:test";
+
 import {
-	encodeKey,
-	decodeKey,
 	compareKeys,
+	decodeKey,
+	encodeKey,
 	validateKey,
 } from "../src/internal/key.js";
 

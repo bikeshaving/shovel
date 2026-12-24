@@ -1,3 +1,5 @@
+/* eslint-disable acrocase/acrocase -- connectionID is a field of the pool's WebSocket API */
+
 /**
  * Bun WebSocket adapter for Shovel.
  *
@@ -17,24 +19,24 @@
  * - Binary frames preserve byteOffset/byteLength via buffer slicing.
  */
 
-import {getLogger} from "@logtape/logtape";
 import {
-	ShovelFetchEvent,
-	ShovelServiceWorkerRegistration,
-	ShovelWebSocketConnection,
+	createOrderedDispatch,
 	dispatchFetchEvent,
 	dispatchRequest,
-	dispatchWebSocketOpen,
 	dispatchWebSocketClose,
+	dispatchWebSocketOpen,
+	drainWebSocketMessageWork,
+	errorToResponse,
 	isWebSocketUpgradeRequest,
 	kBindRelay,
 	kGetUpgradeResult,
-	type WebSocketRelay,
-	errorToResponse,
+	type ShovelFetchEvent,
+	type ShovelServiceWorkerRegistration,
+	type ShovelWebSocketConnection,
 	toArrayBuffer,
-	createOrderedDispatch,
-	drainWebSocketMessageWork,
+	type WebSocketRelay,
 } from "@b9g/platform/runtime";
+import {getLogger} from "@logtape/logtape";
 
 const logger = getLogger(["shovel", "platform", "bun", "websocket"]);
 
@@ -66,11 +68,9 @@ export interface BunWebSocketData {
  * the worker boundary via pool IPC.
  */
 export function createBunPoolWebSocketAdapter(pool: {
-	handleUpgradeRequest: (
-		request: Request,
-	) => Promise<
-		| Response
-		| {upgrade: true; connectionID: string; setCookieHeaders?: string[]}
+	handleUpgradeRequest: (request: Request) => Promise<
+		Response |
+		{upgrade: true; connectionID: string; setCookieHeaders?: string[]}
 	>;
 	setWebSocketHandlers: (h: {
 		sendFrame: (id: string, data: string | ArrayBuffer) => void;
@@ -124,8 +124,8 @@ export function createBunPoolWebSocketAdapter(pool: {
 		}
 
 		let result:
-			| Response
-			| {upgrade: true; connectionID: string; setCookieHeaders?: string[]};
+			Response |
+			{upgrade: true; connectionID: string; setCookieHeaders?: string[]};
 		try {
 			result = await pool.handleUpgradeRequest(request);
 		} catch (err) {
@@ -200,6 +200,7 @@ export function createBunPoolWebSocketAdapter(pool: {
 	return {
 		fetch: handleFetch,
 		websocket,
+
 		/**
 		 * Close every pooled socket and wait (bounded) for the close events to
 		 * round-trip through sendWebSocketClose, so workers dispatch
@@ -248,10 +249,7 @@ export function createBunWebSocketServer(
 } {
 	const connections = new Map<
 		string,
-		{
-			conn: ShovelWebSocketConnection;
-			ws: any | null;
-		}
+		{conn: ShovelWebSocketConnection; ws: any | null}
 	>();
 	const {
 		enqueue: enqueueDispatch,
@@ -275,10 +273,7 @@ export function createBunWebSocketServer(
 		// User code first gets the connection in websocketopen, after
 		// `websocket.open` rebinds the relay to the live socket, so nothing
 		// can be sent or closed through this one.
-		const relay: WebSocketRelay = {
-			send() {},
-			close() {},
-		};
+		const relay: WebSocketRelay = {send() {}, close() {}};
 
 		let event: ShovelFetchEvent;
 		let response: Response | null;

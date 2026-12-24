@@ -1,21 +1,22 @@
-import {test, expect, beforeEach, describe} from "bun:test";
+import {Unauthorized} from "@b9g/http-errors";
+import {beforeEach, describe, expect, test} from "bun:test";
+
 import {
-	ShovelServiceWorkerRegistration,
-	ServiceWorkerGlobals,
-	ShovelWebSocketConnection,
-	ShovelBroadcastChannel,
-	dispatchFetchEvent,
-	dispatchWebSocketOpen,
-	dispatchWebSocketMessage,
-	dispatchWebSocketClose,
 	createOrderedDispatch,
+	dispatchFetchEvent,
+	dispatchWebSocketClose,
+	dispatchWebSocketMessage,
+	dispatchWebSocketOpen,
 	errorToResponse,
 	isWebSocketUpgradeRequest,
-	kGetUpgradeResult,
 	kGetConnectionState,
+	kGetUpgradeResult,
 	runLifecycle,
+	ServiceWorkerGlobals,
+	ShovelBroadcastChannel,
+	ShovelServiceWorkerRegistration,
+	ShovelWebSocketConnection,
 } from "../src/runtime.js";
-import {Unauthorized} from "@b9g/http-errors";
 import type {WebSocketRelay} from "../src/runtime.js";
 
 /**
@@ -51,11 +52,11 @@ beforeEach(() => {
 		"websocketclose",
 	] as const) {
 		const handlers = (globalThis as any)[`__shovelTestHandlers_${type}`] as
-			| Array<EventListener>
-			| undefined;
+			EventListener[] | undefined;
 		if (handlers) {
-			for (const h of handlers)
+			for (const h of handlers) {
 				(globalThis as any).removeEventListener(type, h);
+			}
 		}
 		(globalThis as any)[`__shovelTestHandlers_${type}`] = [];
 	}
@@ -67,7 +68,7 @@ function addShovelListener(
 ): void {
 	(globalThis as any).addEventListener(type, handler);
 	(
-		(globalThis as any)[`__shovelTestHandlers_${type}`] as Array<EventListener>
+		(globalThis as any)[`__shovelTestHandlers_${type}`] as EventListener[]
 	).push(handler);
 }
 
@@ -179,15 +180,13 @@ test("isWebSocketUpgradeRequest tokenises the Upgrade header and requires GET", 
 });
 
 describe("upgradeWebSocket checks Origin", () => {
-	const cases: Array<
-		[
-			name: string,
-			url: string,
-			origin: string | null,
-			allowed: any,
-			ok: boolean,
-		]
-	> = [
+	const cases: Array<[
+		name: string,
+		url: string,
+		origin: string | null,
+		allowed: any,
+		ok: boolean,
+	]> = [
 		["no Origin header", "http://a.test/ws", null, undefined, true],
 		["same origin", "http://a.test:80/ws", "http://a.test", undefined, true],
 		[
@@ -605,7 +604,7 @@ test("connection state round-trips data and subscribed channels for hibernation"
 		data: {userId: "alice"},
 	});
 	conn1.subscribe("room:lobby");
-	conn1.subscribe(`user:alice`);
+	conn1.subscribe("user:alice");
 
 	const state = conn1[kGetConnectionState]();
 	expect(state.id).toBe("conn-1");
@@ -615,10 +614,7 @@ test("connection state round-trips data and subscribed channels for hibernation"
 
 	// Simulate rehydration: construct a fresh connection with the stored state
 	const {relay: relay2, sends} = createMockRelay();
-	const conn2 = new ShovelWebSocketConnection({
-		...state,
-		relay: relay2,
-	});
+	const conn2 = new ShovelWebSocketConnection({...state, relay: relay2});
 	expect(conn2.data).toEqual({userId: "alice"});
 
 	const publisher = new ShovelBroadcastChannel("room:lobby");
@@ -917,11 +913,7 @@ test("subscribe/unsubscribe after close is ignored", async () => {
 test("URL is exposed via connection state for hibernation inspection", async () => {
 	const {relay} = createMockRelay();
 	const url = "http://api.example.com/ws?token=abc";
-	const conn = new ShovelWebSocketConnection({
-		id: "curl",
-		url,
-		relay,
-	});
+	const conn = new ShovelWebSocketConnection({id: "curl", url, relay});
 	expect(conn.url).toBe(url);
 	expect(conn[kGetConnectionState]().url).toBe(url);
 });
@@ -955,7 +947,7 @@ test("websocketmessage waitUntil does not head-of-line block later frames", asyn
 	});
 
 	// Route background promises to a platform hook, mirroring ctx.waitUntil.
-	const platformPromises: Promise<unknown>[] = [];
+	const platformPromises: Array<Promise<unknown>> = [];
 	const platformWaitUntil = (p: Promise<unknown>) => {
 		platformPromises.push(p);
 	};
@@ -986,7 +978,17 @@ test("close() rejects codes an endpoint can't send, and leaves the connection op
 		relay,
 	});
 	for (const code of [
-		0, 999, 1004, 1005, 1006, 1015, 1016, 2000, 2999, 5000, 1000.5,
+		0,
+		999,
+		1004,
+		1005,
+		1006,
+		1015,
+		1016,
+		2000,
+		2999,
+		5000,
+		1000.5,
 	]) {
 		let caught: unknown = null;
 		try {
@@ -1007,7 +1009,16 @@ test("close() rejects codes an endpoint can't send, and leaves the connection op
 
 test("close() accepts the codes a server sends", () => {
 	for (const code of [
-		1000, 1001, 1002, 1003, 1007, 1008, 1011, 1014, 3000, 4999,
+		1000,
+		1001,
+		1002,
+		1003,
+		1007,
+		1008,
+		1011,
+		1014,
+		3000,
+		4999,
 	]) {
 		const {relay, closes} = createMockRelay();
 		const conn = new ShovelWebSocketConnection({
@@ -1131,16 +1142,19 @@ test("messages wait for an async websocketopen, including its waitUntil()", asyn
 	const registration = await setupScope();
 	const {relay} = createMockRelay();
 	const order: string[] = [];
-	addShovelListener("websocketopen", (async (event: any) => {
-		event.waitUntil(
-			new Promise((r) => setTimeout(r, 30)).then(() => {
-				order.push("open waitUntil");
-			}),
-		);
-		await new Promise((r) => setTimeout(r, 10));
-		event.source.subscribe("room:async-open");
-		order.push("open");
-	}) as any);
+	addShovelListener(
+		"websocketopen",
+		(async (event: any) => {
+			event.waitUntil(
+				new Promise((r) => setTimeout(r, 30)).then(() => {
+					order.push("open waitUntil");
+				}),
+			);
+			await new Promise((r) => setTimeout(r, 10));
+			event.source.subscribe("room:async-open");
+			order.push("open");
+		}) as any,
+	);
 	addShovelListener("websocketmessage", (event: any) => {
 		order.push(`message ${event.data}`);
 	});
@@ -1166,10 +1180,13 @@ test("a rejected websocketopen doesn't hold up messages", async () => {
 	const registration = await setupScope();
 	const {relay} = createMockRelay();
 	const order: string[] = [];
-	addShovelListener("websocketopen", (async () => {
-		await new Promise((r) => setTimeout(r, 10));
-		throw new Error("open failed");
-	}) as any);
+	addShovelListener(
+		"websocketopen",
+		(async () => {
+			await new Promise((r) => setTimeout(r, 10));
+			throw new Error("open failed");
+		}) as any,
+	);
 	addShovelListener("websocketopen", (event: any) => {
 		event.waitUntil(Promise.reject(new Error("open waitUntil failed")));
 	});

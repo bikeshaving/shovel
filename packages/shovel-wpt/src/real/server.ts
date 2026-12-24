@@ -16,9 +16,8 @@ export const HOST = "web-platform.test";
 export const ORIGIN = `https://${HOST}`;
 
 /** Paths the WPT server routes somewhere other than the file of that name */
-const ROUTES: Record<string, string> = {
-	"/resources/WebIDLParser.js": "/resources/webidl2/lib/webidl2.js",
-};
+const ROUTES: Record<string, string> =
+	{"/resources/WebIDLParser.js": "/resources/webidl2/lib/webidl2.js"};
 
 const CONTENT_TYPES: Record<string, string> = {
 	".html": "text/html",
@@ -85,7 +84,11 @@ const HANDLERS: Record<string, Handler> = {
 };
 
 /** `?pipe=status(206)|header(Name,value)|slice(null,1)` */
-function applyPipes(pipes: string, response: Response, body: Uint8Array) {
+function applyPipes(
+	pipes: string,
+	response: Response,
+	body: Uint8Array,
+): Response {
 	let status = response.status;
 	const headers = new Headers(response.headers);
 	for (const pipe of pipes.split("|")) {
@@ -141,11 +144,13 @@ export async function serve(root: string, request: Request): Promise<Response> {
 // with `new Response()` has no way to be told, and the runtime's `url` getter
 // cannot be replaced. So the URL is an own property that clone() carries over.
 const urls = new WeakMap<Response, string>();
+
 function withURL(response: Response, url: string): Response {
 	urls.set(response, url);
 	Object.defineProperty(response, "url", {value: url, configurable: true});
 	return response;
 }
+
 const nativeClone = Response.prototype.clone;
 Response.prototype.clone = function clone(this: Response) {
 	const copy = nativeClone.call(this);

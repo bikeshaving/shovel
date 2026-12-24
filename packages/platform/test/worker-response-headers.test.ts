@@ -2,29 +2,31 @@
  * Tests that response headers survive the worker -> main thread boundary
  */
 
-import {describe, it, expect, beforeAll, afterAll} from "bun:test";
-import {ServiceWorkerPool} from "../src/index.js";
+import * as FS from "fs";
+import * as OS from "os";
+import * as Path from "path";
+import {fileURLToPath} from "url";
+
 import {CustomCacheStorage} from "@b9g/cache";
 import {MemoryCache} from "@b9g/cache/memory";
-import * as path from "path";
-import * as fs from "fs";
-import * as os from "os";
-import {fileURLToPath} from "url";
-import * as esbuild from "esbuild";
+import {afterAll, beforeAll, describe, expect, it} from "bun:test";
+import * as ESBuild from "esbuild";
+
+import {ServiceWorkerPool} from "../src/index.js";
 
 describe("worker response headers", () => {
 	let pool: ServiceWorkerPool;
 	let tempDir: string;
 
 	beforeAll(async () => {
-		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-headers-test-"));
+		tempDir = FS.mkdtempSync(Path.join(OS.tmpdir(), "worker-headers-test-"));
 
 		// Import the runtime from source so the test covers this checkout
-		const currentDir = path.dirname(fileURLToPath(import.meta.url));
-		const runtimePath = path.resolve(currentDir, "../src/runtime.ts");
+		const currentDir = Path.dirname(fileURLToPath(import.meta.url));
+		const runtimePath = Path.resolve(currentDir, "../src/runtime.ts");
 
-		const workerSourcePath = path.join(tempDir, "headers-worker.ts");
-		fs.writeFileSync(
+		const workerSourcePath = Path.join(tempDir, "headers-worker.ts");
+		FS.writeFileSync(
 			workerSourcePath,
 			`
 import {initWorkerRuntime, runLifecycle, startWorkerMessageLoop} from ${JSON.stringify(runtimePath)};
@@ -47,8 +49,8 @@ startWorkerMessageLoop(registration);
 `,
 		);
 
-		const bundledWorkerPath = path.join(tempDir, "headers-worker.js");
-		await esbuild.build({
+		const bundledWorkerPath = Path.join(tempDir, "headers-worker.js");
+		await ESBuild.build({
 			entryPoints: [workerSourcePath],
 			bundle: true,
 			format: "esm",
@@ -58,11 +60,13 @@ startWorkerMessageLoop(registration);
 			external: ["node:*"],
 		});
 
-		pool = new ServiceWorkerPool(
-			{workerCount: 1, requestTimeout: 5000, cwd: tempDir},
-			bundledWorkerPath,
-			new CustomCacheStorage((name) => new MemoryCache(name)),
-		);
+		pool = new ServiceWorkerPool({
+			workerCount: 1,
+			requestTimeout: 5000,
+			cwd: tempDir,
+		}, bundledWorkerPath, new CustomCacheStorage((name) =>
+			new MemoryCache(name),
+		));
 		await pool.init();
 	});
 
@@ -71,7 +75,7 @@ startWorkerMessageLoop(registration);
 			await pool.terminate();
 		}
 		if (tempDir) {
-			fs.rmSync(tempDir, {recursive: true, force: true});
+			FS.rmSync(tempDir, {recursive: true, force: true});
 		}
 	});
 

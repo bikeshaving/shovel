@@ -1,4 +1,5 @@
-import {describe, expect, it, beforeEach} from "bun:test";
+import {beforeEach, describe, expect, it} from "bun:test";
+
 import {IDBFactory} from "../src/internal/factory.js";
 import {MemoryBackend} from "../src/memory.js";
 
@@ -434,16 +435,13 @@ describe("stored values", () => {
 		});
 		const store = db.transaction("store", "readwrite").objectStore("store");
 		await settle(
-			store.put(
-				{
-					when: new Date(5),
-					bytes: new Uint8Array([1, 2, 3]),
-					seen: new Map([["a", new Set([1])]]),
-					big: 10n,
-					nothing: undefined,
-				},
-				"k",
-			),
+			store.put({
+				when: new Date(5),
+				bytes: new Uint8Array([1, 2, 3]),
+				seen: new Map([["a", new Set([1])]]),
+				big: 10n,
+				nothing: undefined,
+			}, "k"),
 		);
 		const value = await settle(store.get("k"));
 		expect(value.when).toEqual(new Date(5));

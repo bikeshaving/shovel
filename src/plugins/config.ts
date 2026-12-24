@@ -8,13 +8,15 @@
  * Also generates typed overloads for storage APIs in dist/server/shovel.d.ts.
  */
 
-import * as ESBuild from "esbuild";
 import {mkdirSync, writeFileSync} from "node:fs";
-import {join, isAbsolute} from "node:path";
+import {isAbsolute, join} from "node:path";
+
+import type * as ESBuild from "esbuild";
+
 import {
-	loadRawConfig,
 	generateConfigModule,
 	generateStorageTypes,
+	loadRawConfig,
 } from "../utils/config.js";
 
 /**
@@ -33,6 +35,7 @@ export interface ConfigPluginOptions {
 		>;
 		indexedDB?: {module: string; export?: string; [key: string]: unknown};
 	};
+
 	/** Lifecycle options for --lifecycle flag */
 	lifecycle?: {
 		/** Lifecycle stage to run: "install" or "activate" */
@@ -57,7 +60,7 @@ export interface ConfigPluginOptions {
  */
 export function createConfigPlugin(
 	projectRoot: string,
-	outDir: string = "dist",
+	outDir = "dist",
 	options: ConfigPluginOptions = {},
 ): ESBuild.Plugin {
 	// Resolve outDir to absolute path once
@@ -70,10 +73,10 @@ export function createConfigPlugin(
 		name: "shovel-config",
 		setup(build) {
 			// Intercept imports of "shovel:config"
-			build.onResolve({filter: /^shovel:config$/}, (args) => ({
-				path: args.path,
-				namespace: "shovel-config",
-			}));
+			build.onResolve(
+				{filter: /^shovel:config$/},
+				(args) => ({path: args.path, namespace: "shovel-config"}),
+			);
 
 			// Return generated config module code
 			// Reload config on each build to support hot reload of shovel.json changes

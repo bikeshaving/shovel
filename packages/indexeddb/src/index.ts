@@ -4,26 +4,26 @@
  * Provides a spec-compliant IndexedDB API backed by pluggable storage backends.
  */
 
-import {IDBFactory as IDBFactoryClass} from "./internal/factory.js";
+import type {IDBBackend} from "./internal/backend.js";
+import {
+	IDBCursor as IDBCursorClass,
+	IDBCursorWithValue as IDBCursorWithValueClass,
+} from "./internal/cursor.js";
 import {IDBDatabase as IDBDatabaseClass} from "./internal/database.js";
-import {IDBTransaction as IDBTransactionClass} from "./internal/transaction.js";
+import {IDBVersionChangeEvent as IDBVersionChangeEventClass} from "./internal/events.js";
+import {IDBFactory as IDBFactoryClass} from "./internal/factory.js";
+import {IDBIndex as IDBIndexClass} from "./internal/idb-index.js";
+import {defineInterface} from "./internal/interfaces.js";
+import {IDBKeyRange as IDBKeyRangeClass} from "./internal/key-range.js";
 import {
 	IDBObjectStore as IDBObjectStoreClass,
 	IDBRecord as IDBRecordClass,
 } from "./internal/object-store.js";
 import {
-	IDBRequest as IDBRequestClass,
 	IDBOpenDBRequest as IDBOpenDBRequestClass,
+	IDBRequest as IDBRequestClass,
 } from "./internal/request.js";
-import {IDBKeyRange as IDBKeyRangeClass} from "./internal/key-range.js";
-import {IDBIndex as IDBIndexClass} from "./internal/idb-index.js";
-import {
-	IDBCursor as IDBCursorClass,
-	IDBCursorWithValue as IDBCursorWithValueClass,
-} from "./internal/cursor.js";
-import {IDBVersionChangeEvent as IDBVersionChangeEventClass} from "./internal/events.js";
-import {defineInterface} from "./internal/interfaces.js";
-import type {IDBBackend} from "./internal/backend.js";
+import {IDBTransaction as IDBTransactionClass} from "./internal/transaction.js";
 
 // The public interface objects. See internal/interfaces.ts for what they add.
 
@@ -43,9 +43,8 @@ export const IDBFactory = defineInterface(IDBFactoryClass, "IDBFactory", {
 });
 export type IDBFactory = IDBFactoryClass;
 
-export const IDBRequest = defineInterface(IDBRequestClass, "IDBRequest", {
-	eventTarget: true,
-});
+export const IDBRequest =
+	defineInterface(IDBRequestClass, "IDBRequest", {eventTarget: true});
 export type IDBRequest = IDBRequestClass;
 
 export const IDBOpenDBRequest = defineInterface(

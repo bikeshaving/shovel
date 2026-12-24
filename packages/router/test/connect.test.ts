@@ -1,9 +1,10 @@
-import {test, expect, describe} from "bun:test";
+import {describe, expect, test} from "bun:test";
+
 import {
-	Router,
 	type ClientNavigation,
 	type NavigateEventLike,
 	type NavigationLike,
+	Router,
 } from "../src/index.js";
 import {trailingSlash} from "../src/middleware.js";
 
@@ -45,7 +46,10 @@ function makeServer(): Router {
 }
 
 /** What fetch does with a server: follow its redirects, and say so */
-function fetchFrom(server: Router, requests: string[] = []) {
+function fetchFrom(
+	server: Router,
+	requests: string[] = [],
+): (request: Request) => Promise<Response> {
 	return async (request: Request): Promise<Response> => {
 		let response = await server.handle(request);
 		let url = request.url;
@@ -75,7 +79,8 @@ function path(href: string): string {
 class FakeNavigation implements NavigationLike {
 	listeners: Set<(event: NavigateEventLike) => void>;
 	log: string[];
-	pending: Promise<void>[];
+	pending: Array<Promise<void>>;
+
 	/** The committed URL */
 	current: string;
 	ongoing: AbortController | null;
@@ -91,43 +96,44 @@ class FakeNavigation implements NavigationLike {
 	addEventListener(
 		_type: "navigate",
 		listener: (e: NavigateEventLike) => void,
-	) {
+	): void {
 		this.listeners.add(listener);
 	}
 
 	removeEventListener(
 		_type: "navigate",
 		listener: (e: NavigateEventLike) => void,
-	) {
+	): void {
 		this.listeners.delete(listener);
 	}
 
-	navigate(url: string, options: {history?: string; info?: unknown} = {}) {
+	navigate(
+		url: string,
+		options: {history?: string; info?: unknown} = {},
+	): void {
 		this.dispatch(url, {
 			navigationType: options.history === "replace" ? "replace" : "push",
 			info: options.info,
 		});
 	}
 
-	reload() {
+	reload(): void {
 		this.dispatch(this.current, {navigationType: "reload"});
 	}
 
 	dispatch(
 		url: string,
-		init: Partial<
-			Pick<
-				NavigateEventLike,
-				| "canIntercept"
-				| "cancelable"
-				| "hashChange"
-				| "downloadRequest"
-				| "formData"
-				| "navigationType"
-				| "info"
-			>
-		> = {},
-	) {
+		init: Partial<Pick<
+			NavigateEventLike,
+			"canIntercept" |
+				"cancelable" |
+				"hashChange" |
+				"downloadRequest" |
+				"formData" |
+				"navigationType" |
+				"info"
+		>> = {},
+	): void {
 		let href = new URL(url, origin).href;
 		const controller = new AbortController();
 		if (init.downloadRequest == null) {
@@ -177,13 +183,14 @@ class FakeNavigation implements NavigationLike {
 			);
 		} else if (outcome === "intercepted") {
 			this.current = href;
-			const done = handlers?.handler?.();
+			const {handler} = handlers ?? {};
+			const done = handler?.();
 			if (done) this.pending.push(done);
 		}
 	}
 
 	/** Wait for every navigation, and any it started, to finish */
-	async settle() {
+	async settle(): Promise<void> {
 		for (let i = 0; i < 5; i++) {
 			await new Promise((resolve) => setTimeout(resolve, 1));
 			await Promise.allSettled(this.pending);
@@ -218,7 +225,15 @@ function listen(
 	return router.connect(options.navigation, render);
 }
 
-function setup(precommit: boolean, server = makeServer()) {
+function setup(
+	precommit: boolean,
+	server = makeServer(),
+): {
+	navigation: FakeNavigation;
+	requests: string[];
+	client: Router;
+	stop: () => void;
+} {
 	const navigation = new FakeNavigation();
 	const requests: string[] = [];
 	const client = Router.fromJSON(JSON.stringify(server));
@@ -257,10 +272,11 @@ describe("router.resolve()", () => {
 				const response = await client.handle(
 					new Request(origin + path, {method}),
 				);
-				const expected =
-					response.status === 301 ? response.headers.get("Location") : null;
-				const resolution = client.resolve(origin + path, method);
-				expect([path, method, resolution?.redirect?.location ?? null]).toEqual([
+				const expected = response.status === 301
+					? response.headers.get("Location")
+					: null;
+				const {redirect} = client.resolve(origin + path, method) ?? {};
+				expect([path, method, redirect?.location ?? null]).toEqual([
 					path,
 					method,
 					expected,
@@ -294,7 +310,8 @@ describe("router.resolve()", () => {
 		expect(router.resolve(origin + "/x")).toEqual({
 			redirect: {location: origin + "/y", status: 301},
 		});
-		expect(router.resolve(origin + "/kept")?.route?.pattern).toBe("/kept");
+		const {route} = router.resolve(origin + "/kept") ?? {};
+		expect(route?.pattern).toBe("/kept");
 	});
 });
 
@@ -362,14 +379,16 @@ describe("router.connect()", () => {
 
 				expect(
 					navigation.log.filter((line) => !line.startsWith("commit")),
-				).toEqual([
-					"push /old/7?x=1 cancelled",
-					`push /posts/7?x=1 ${first}`,
-					"render /posts/7?x=1 post 200 GET /posts/7",
-					"push /posts/8/ cancelled",
-					`push /posts/8 ${first}`,
-					"render /posts/8 post 200 GET /posts/8",
-				]);
+				).toEqual(
+					[
+						"push /old/7?x=1 cancelled",
+						`push /posts/7?x=1 ${first}`,
+						"render /posts/7?x=1 post 200 GET /posts/7",
+						"push /posts/8/ cancelled",
+						`push /posts/8 ${first}`,
+						"render /posts/8 post 200 GET /posts/8",
+					],
+				);
 				expect(requests).toEqual(["GET /posts/7?x=1", "GET /posts/8"]);
 			});
 
@@ -399,15 +418,15 @@ describe("router.connect()", () => {
 				expect(navigation.log).toEqual(
 					precommit
 						? [
-								"push /gate held",
-								"commit /posts/1",
-								"render /posts/1 post 200 GET /posts/1",
-							]
+							"push /gate held",
+							"commit /posts/1",
+							"render /posts/1 post 200 GET /posts/1",
+						]
 						: [
-								"push /gate intercepted",
-								"replace /posts/1 intercepted",
-								"render /posts/1 post 200 GET /posts/1",
-							],
+							"push /gate intercepted",
+							"replace /posts/1 intercepted",
+							"render /posts/1 post 200 GET /posts/1",
+						],
 				);
 				expect(requests).toEqual(["GET /gate", "GET /posts/1"]);
 				expect(navigation.current).toBe(origin + "/posts/1");
@@ -504,7 +523,7 @@ describe("router.connect()", () => {
 				const server = makeServer();
 				const client = Router.fromJSON(JSON.stringify(server));
 				const seen: string[] = [];
-				client.use(async function* (request: Request) {
+				client.use(async function *(request: Request) {
 					request.headers.set("X-Client", "1");
 					const response: Response = yield request;
 					seen.push(`${request.method} ${response.status}`);
@@ -516,7 +535,7 @@ describe("router.connect()", () => {
 						: null,
 				);
 				const navigation = new FakeNavigation();
-				const headers: (string | null)[] = [];
+				const headers: Array<string | null> = [];
 				listen(
 					client,
 					(response, nav) => {
@@ -541,7 +560,9 @@ describe("router.connect()", () => {
 				expect(seen).toEqual(["GET 200", "GET 302", "GET 200"]);
 				expect(
 					navigation.log.filter((line) => line.startsWith("render")),
-				).toEqual(["render /posts/2", "render /posts/1"]);
+				).toEqual(
+					["render /posts/2", "render /posts/1"],
+				);
 				expect(navigation.current).toBe(origin + "/posts/1");
 			});
 
@@ -553,7 +574,9 @@ describe("router.connect()", () => {
 
 				expect(
 					navigation.log.filter((line) => line.startsWith("render")),
-				).toEqual(["render /posts/2 post 200 GET /posts/2"]);
+				).toEqual(
+					["render /posts/2 post 200 GET /posts/2"],
+				);
 				expect(navigation.current).toBe(origin + "/posts/2");
 			});
 
@@ -586,16 +609,18 @@ describe("router.connect()", () => {
 
 				expect(
 					navigation.log.filter((line) => !line.startsWith("commit")),
-				).toEqual([
-					"traverse /posts/3 intercepted",
-					"render /posts/3 post 200 GET /posts/3",
-					"traverse /gate intercepted",
-					"replace /posts/1 intercepted",
-					"render /posts/1 post 200 GET /posts/1",
-					"traverse /old/2 browser",
-					`replace /posts/2 ${first}`,
-					"render /posts/2 post 200 GET /posts/2",
-				]);
+				).toEqual(
+					[
+						"traverse /posts/3 intercepted",
+						"render /posts/3 post 200 GET /posts/3",
+						"traverse /gate intercepted",
+						"replace /posts/1 intercepted",
+						"render /posts/1 post 200 GET /posts/1",
+						"traverse /old/2 browser",
+						`replace /posts/2 ${first}`,
+						"render /posts/2 post 200 GET /posts/2",
+					],
+				);
 				expect(requests).toEqual([
 					"GET /posts/3",
 					"GET /gate",

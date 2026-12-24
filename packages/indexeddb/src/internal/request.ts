@@ -2,45 +2,58 @@
  * IDBRequest and IDBOpenDBRequest implementations.
  */
 
+import {assertBrand} from "./brand.js";
 import {SafeEventTarget} from "./event-target.js";
 import {IDBVersionChangeEvent} from "./events.js";
 import {
+	kFireBlocked,
+	kFireUpgradeNeeded,
+	kLastDispatchHadError,
+	kReject,
+	kResolve,
+	kResolveRaw,
+	kResolveWithoutEvent,
+	kResolveWithVersionChange,
 	kSetSource,
 	kSetTransaction,
-	kResolveWithoutEvent,
-	kResolveRaw,
-	kResolve,
-	kReject,
-	kLastDispatchHadError,
-	kResolveWithVersionChange,
-	kFireUpgradeNeeded,
-	kFireBlocked,
 } from "./symbols.js";
 
 export type IDBRequestReadyState = "pending" | "done";
+
+const kResult = Symbol("result");
+const kError = Symbol("error");
+const kReadyState = Symbol("readyState");
+const kSource = Symbol("source");
+const kTransaction = Symbol("transaction");
+const kOnsuccessHandler = Symbol("onsuccessHandler");
+const kOnerrorHandler = Symbol("onerrorHandler");
+
+export interface IDBRequest {
+	[kResult]: any;
+	[kError]: DOMException | null;
+	[kReadyState]: IDBRequestReadyState;
+	[kSource]: any;
+	[kTransaction]: any;
+	[kOnsuccessHandler]: ((ev: Event) => void) | null;
+	[kOnerrorHandler]: ((ev: Event) => void) | null;
+}
 
 /**
  * IDBRequest - represents an async operation on the database.
  */
 export class IDBRequest extends SafeEventTarget {
-	#result!: any;
-	#error!: DOMException | null;
-	#readyState!: IDBRequestReadyState;
-	#source!: any;
-	#transaction!: any;
-
-	#onsuccessHandler!: ((ev: Event) => void) | null;
-	#onerrorHandler!: ((ev: Event) => void) | null;
+	/** @internal - true if the last dispatch had an exception thrown in a handler */
+	[kLastDispatchHadError]!: boolean;
 
 	constructor() {
 		super();
-		this.#result = undefined;
-		this.#error = null;
-		this.#readyState = "pending";
-		this.#source = null;
-		this.#transaction = null;
-		this.#onsuccessHandler = null;
-		this.#onerrorHandler = null;
+		this[kResult] = undefined;
+		this[kError] = null;
+		this[kReadyState] = "pending";
+		this[kSource] = null;
+		this[kTransaction] = null;
+		this[kOnsuccessHandler] = null;
+		this[kOnerrorHandler] = null;
 		this[kLastDispatchHadError] = false;
 	}
 
@@ -49,108 +62,116 @@ export class IDBRequest extends SafeEventTarget {
 	}
 
 	get onsuccess(): ((ev: Event) => void) | null {
-		return this.#onsuccessHandler;
+		assertBrand(this, kReadyState);
+		return this[kOnsuccessHandler];
 	}
+
 	set onsuccess(handler: ((ev: Event) => void) | null) {
-		if (this.#onsuccessHandler) {
-			this.removeEventListener("success", this.#onsuccessHandler);
+		assertBrand(this, kReadyState);
+		if (this[kOnsuccessHandler]) {
+			this.removeEventListener("success", this[kOnsuccessHandler]);
 		}
-		this.#onsuccessHandler = handler;
+		this[kOnsuccessHandler] = handler;
 		if (handler) {
 			this.addEventListener("success", handler);
 		}
 	}
 
 	get onerror(): ((ev: Event) => void) | null {
-		return this.#onerrorHandler;
+		assertBrand(this, kReadyState);
+		return this[kOnerrorHandler];
 	}
+
 	set onerror(handler: ((ev: Event) => void) | null) {
-		if (this.#onerrorHandler) {
-			this.removeEventListener("error", this.#onerrorHandler);
+		assertBrand(this, kReadyState);
+		if (this[kOnerrorHandler]) {
+			this.removeEventListener("error", this[kOnerrorHandler]);
 		}
-		this.#onerrorHandler = handler;
+		this[kOnerrorHandler] = handler;
 		if (handler) {
 			this.addEventListener("error", handler);
 		}
 	}
 
 	get result(): any {
-		if (this.#readyState === "pending") {
+		assertBrand(this, kReadyState);
+		if (this[kReadyState] === "pending") {
 			throw new DOMException(
 				"The request has not finished",
 				"InvalidStateError",
 			);
 		}
-		return this.#result;
+		return this[kResult];
 	}
 
 	get error(): DOMException | null {
-		if (this.#readyState === "pending") {
+		assertBrand(this, kReadyState);
+		if (this[kReadyState] === "pending") {
 			throw new DOMException(
 				"The request has not finished",
 				"InvalidStateError",
 			);
 		}
-		return this.#error;
+		return this[kError];
 	}
 
 	get readyState(): IDBRequestReadyState {
-		return this.#readyState;
+		assertBrand(this, kReadyState);
+		return this[kReadyState];
 	}
 
 	get source(): any {
-		return this.#source;
+		assertBrand(this, kReadyState);
+		return this[kSource];
 	}
 
 	get transaction(): any {
-		return this.#transaction;
+		assertBrand(this, kReadyState);
+		return this[kTransaction];
 	}
 
 	/** @internal */
 	[kSetSource](source: any): void {
-		this.#source = source;
+		this[kSource] = source;
 	}
 
 	/** @internal */
 	[kSetTransaction](txn: any): void {
-		this.#transaction = txn;
+		this[kTransaction] = txn;
 	}
 
 	/** @internal - Set result without firing events (for upgradeneeded) */
 	[kResolveWithoutEvent](result: any): void {
-		this.#readyState = "done";
-		this.#result = result;
-		this.#error = null;
+		this[kReadyState] = "done";
+		this[kResult] = result;
+		this[kError] = null;
 	}
 
 	/** @internal - Set result without firing events (base for subclass event dispatch) */
 	[kResolveRaw](result: any): void {
-		this.#readyState = "done";
-		this.#result = result;
-		this.#error = null;
+		this[kReadyState] = "done";
+		this[kResult] = result;
+		this[kError] = null;
 	}
 
-	/** @internal - Resolve the request with a result.
-	 * Returns true if an exception was thrown during dispatch. */
+	// @internal - Resolve the request with a result.
+	// Returns true if an exception was thrown during dispatch.
 	[kResolve](result: any): boolean {
 		// Guard: if already rejected (e.g., abort handler fired first), skip
-		if (this.#error !== null) return false;
-		this.#readyState = "done";
-		this.#result = result;
+		if (this[kError] !== null) return false;
+		this[kReadyState] = "done";
+		this[kResult] = result;
 		const event = new Event("success", {bubbles: false, cancelable: false});
 		this.dispatchEvent(event);
 		return !!(event as any)._dispatchHadError;
 	}
 
-	/** @internal - true if the last dispatch had an exception thrown in a handler */
-	[kLastDispatchHadError]!: boolean;
-
-	/** @internal - Reject the request with an error.
-	 * Returns true if preventDefault() was called and no exception was thrown. */
+	// @internal - Reject the request with an error.
+	// Returns true if preventDefault() was called and no exception was thrown.
 	[kReject](error: DOMException): boolean {
-		this.#readyState = "done";
-		this.#error = error;
-		this.#result = undefined;
+		this[kReadyState] = "done";
+		this[kError] = error;
+		this[kResult] = undefined;
 		const event = new Event("error", {bubbles: true, cancelable: true});
 		this.dispatchEvent(event);
 		this[kLastDispatchHadError] = !!(event as any)._dispatchHadError;
@@ -160,17 +181,22 @@ export class IDBRequest extends SafeEventTarget {
 	}
 }
 
+const kOnblockedHandler = Symbol("onblockedHandler");
+const kOnupgradeneededHandler = Symbol("onupgradeneededHandler");
+
+export interface IDBOpenDBRequest {
+	[kOnblockedHandler]: ((ev: Event) => void) | null;
+	[kOnupgradeneededHandler]: ((ev: IDBVersionChangeEvent) => void) | null;
+}
+
 /**
  * IDBOpenDBRequest - result of IDBFactory.open() or IDBFactory.deleteDatabase()
  */
 export class IDBOpenDBRequest extends IDBRequest {
-	#onblockedHandler!: ((ev: Event) => void) | null;
-	#onupgradeneededHandler!: ((ev: IDBVersionChangeEvent) => void) | null;
-
 	constructor() {
 		super();
-		this.#onblockedHandler = null;
-		this.#onupgradeneededHandler = null;
+		this[kOnblockedHandler] = null;
+		this[kOnupgradeneededHandler] = null;
 	}
 
 	get [Symbol.toStringTag](): string {
@@ -178,29 +204,35 @@ export class IDBOpenDBRequest extends IDBRequest {
 	}
 
 	get onblocked(): ((ev: Event) => void) | null {
-		return this.#onblockedHandler;
+		assertBrand(this, kOnblockedHandler);
+		return this[kOnblockedHandler];
 	}
+
 	set onblocked(handler: ((ev: Event) => void) | null) {
-		if (this.#onblockedHandler) {
-			this.removeEventListener("blocked", this.#onblockedHandler);
+		assertBrand(this, kOnblockedHandler);
+		if (this[kOnblockedHandler]) {
+			this.removeEventListener("blocked", this[kOnblockedHandler]);
 		}
-		this.#onblockedHandler = handler;
+		this[kOnblockedHandler] = handler;
 		if (handler) {
 			this.addEventListener("blocked", handler as EventListener);
 		}
 	}
 
 	get onupgradeneeded(): ((ev: IDBVersionChangeEvent) => void) | null {
-		return this.#onupgradeneededHandler;
+		assertBrand(this, kOnblockedHandler);
+		return this[kOnupgradeneededHandler];
 	}
+
 	set onupgradeneeded(handler: ((ev: IDBVersionChangeEvent) => void) | null) {
-		if (this.#onupgradeneededHandler) {
+		assertBrand(this, kOnblockedHandler);
+		if (this[kOnupgradeneededHandler]) {
 			this.removeEventListener(
 				"upgradeneeded",
-				this.#onupgradeneededHandler as EventListener,
+				this[kOnupgradeneededHandler] as EventListener,
 			);
 		}
-		this.#onupgradeneededHandler = handler;
+		this[kOnupgradeneededHandler] = handler;
 		if (handler) {
 			this.addEventListener("upgradeneeded", handler as EventListener);
 		}
@@ -230,10 +262,7 @@ export class IDBOpenDBRequest extends IDBRequest {
 	/** @internal */
 	[kFireBlocked](oldVersion: number, newVersion: number | null): void {
 		this.dispatchEvent(
-			new IDBVersionChangeEvent("blocked", {
-				oldVersion,
-				newVersion,
-			}),
+			new IDBVersionChangeEvent("blocked", {oldVersion, newVersion}),
 		);
 	}
 }

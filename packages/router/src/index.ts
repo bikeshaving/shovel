@@ -1,17 +1,17 @@
 /** @b9g/router - Universal request router built on web standards */
 
 import {
-	MatchPattern,
-	isSimplePattern,
-	compilePathname,
-	type CompiledPattern,
-} from "@b9g/match-pattern";
-import {
 	HTTPError,
-	isHTTPError,
 	InternalServerError,
+	isHTTPError,
 	NotFound,
 } from "@b9g/http-errors";
+import {
+	type CompiledPattern,
+	compilePathname,
+	isSimplePattern,
+	MatchPattern,
+} from "@b9g/match-pattern";
 import {getLogger} from "@logtape/logtape";
 
 const logger = getLogger(["shovel", "router"]);
@@ -28,6 +28,7 @@ const logger = getLogger(["shovel", "router"]);
 export interface RouteContext {
 	/** Route parameters extracted from URL pattern matching */
 	params: Record<string, string>;
+
 	/** Allow middleware to add arbitrary properties to context */
 	[key: string]: unknown;
 }
@@ -45,31 +46,25 @@ export type Handler = (
  * Function middleware signature
  * Can modify request and context, and can return a Response to short-circuit
  */
-export type FunctionMiddleware = (
-	request: Request,
-	context: RouteContext,
-) =>
-	| Response
-	| null
-	| undefined
-	| void
-	| Promise<Response | null | undefined | void>;
+export type FunctionMiddleware = (request: Request, context: RouteContext) =>
+	Response |
+	null |
+	undefined |
+	void |
+	Promise<Response | null | undefined | void>;
 
 /**
  * Generator middleware signature - uses yield for continuation.
  * Yield to pass control to the next middleware/handler, receive Response back.
  * Optionally yield a modified Request (or yield without value to use original).
  */
-export type GeneratorMiddleware = (
-	request: Request,
-	context: RouteContext,
-) =>
-	| Generator<Request | undefined, Response | null | undefined | void, Response>
-	| AsyncGenerator<
-			Request | undefined,
-			Response | null | undefined | void,
-			Response
-	  >;
+export type GeneratorMiddleware = (request: Request, context: RouteContext) =>
+	Generator<Request | undefined, Response | null | undefined | void, Response> |
+	AsyncGenerator<
+		Request | undefined,
+		Response | null | undefined | void,
+		Response
+	>;
 
 /**
  * Union type for all supported middleware types
@@ -81,13 +76,7 @@ export type Middleware = GeneratorMiddleware | FunctionMiddleware;
  * HTTP methods supported by the router
  */
 export type HTTPMethod =
-	| "GET"
-	| "POST"
-	| "PUT"
-	| "DELETE"
-	| "PATCH"
-	| "HEAD"
-	| "OPTIONS";
+	"GET" | "POST" | "PUT" | "DELETE" | "PATCH" | "HEAD" | "OPTIONS";
 
 /**
  * Route options for configuring route metadata
@@ -96,6 +85,7 @@ export type HTTPMethod =
 export interface RouteOptions {
 	/** Optional name for the route, useful for matching/identification */
 	name?: string;
+
 	/**
 	 * Set to false to leave the route out of `toJSON()`, so its pattern and
 	 * name do not reach the client. The route works as usual on the server.
@@ -172,14 +162,19 @@ export interface NavigationLike {
 export interface ClientNavigation {
 	/** The URL being shown: where a followed redirect ended up, if there was one */
 	url: URL;
+
 	/** The route that matches `url`, with its params and name */
 	route: RouteMatch;
+
 	/** The request the router answered */
 	request: Request;
+
 	/** Aborts when the navigation is superseded or stopped */
 	signal: AbortSignal;
+
 	/** The navigate event that committed the URL */
 	event: NavigateEventLike;
+
 	/**
 	 * Give up and load this URL from the server as a whole document, for a
 	 * response the page cannot show, such as an error or something that is
@@ -212,10 +207,13 @@ export interface RouterOptions {
 export interface RouteMatch {
 	/** Route parameters extracted from URL pattern matching */
 	params: Record<string, string>;
+
 	/** HTTP methods registered for this pattern */
 	methods: string[];
+
 	/** Route name if provided */
 	name?: string;
+
 	/** Original pattern string */
 	pattern: string;
 }
@@ -231,8 +229,8 @@ export interface RedirectResolution {
  * What `router.resolve()` found for a URL: a redirect or a matching route
  */
 export type Resolution =
-	| {redirect: RedirectResolution; route?: undefined}
-	| {route: RouteMatch; redirect?: undefined};
+	{redirect: RedirectResolution; route?: undefined} |
+	{route: RouteMatch; redirect?: undefined};
 
 /**
  * A route in the serialized form: one pattern/method pair with an optional
@@ -265,9 +263,8 @@ type SerializedEntry = {route: SerializedRoute} | {redirect: RedirectEntry};
  * 404, wherever it was declared.
  */
 interface RedirectEntry {
-	match:
-		| {pattern: string; scope?: string}
-		| {source: string; flags: string; base?: string};
+	match: {pattern: string; scope?: string} |
+		{source: string; flags: string; base?: string};
 	target: string;
 	status: number;
 	fallback?: true;
@@ -279,6 +276,7 @@ interface RedirectEntry {
 export interface RedirectOptions {
 	/** Response status (default: 301) */
 	status?: number;
+
 	/**
 	 * Only redirect when the request would otherwise be a 404: the rest of
 	 * the chain runs first. Without it, a redirect answers before any route.
@@ -301,7 +299,7 @@ interface SerializedRouter {
  * Route entry stored by the router
  */
 export interface RouteEntry {
-	pattern: import("@b9g/match-pattern").MatchPattern;
+	pattern: MatchPattern;
 	method: string;
 	handler?: Handler;
 	name?: string;
@@ -313,6 +311,7 @@ export interface RouteEntry {
  */
 export interface MiddlewareEntry {
 	middleware: Middleware;
+
 	/** If set, middleware only runs for paths matching this prefix */
 	pathPrefix?: string;
 }
@@ -374,22 +373,22 @@ interface ComplexRouteEntry {
  * Complex patterns: /users/:id(\d+), /files/:path+, {/prefix}?/users
  */
 class RadixTreeExecutor {
-	#root: RadixNode;
-	#complexRoutes: ComplexRouteEntry[];
+	root: RadixNode;
+	complexRoutes: ComplexRouteEntry[];
 
 	constructor(routes: RouteEntry[]) {
-		this.#root = new RadixNode();
-		this.#complexRoutes = [];
+		this.root = new RadixNode();
+		this.complexRoutes = [];
 		for (const route of routes) {
 			const pathname = route.pattern.pathname;
 
 			if (isSimplePattern(pathname)) {
 				// Simple pattern - add to radix tree
-				this.#addToTree(pathname, route);
+				this.addToTree(pathname, route);
 			} else {
 				// Complex pattern - compile to regex
 				const compiled = compilePathname(pathname);
-				this.#complexRoutes.push({compiled, route});
+				this.complexRoutes.push({compiled, route});
 			}
 		}
 	}
@@ -397,8 +396,8 @@ class RadixTreeExecutor {
 	/**
 	 * Add a simple pattern to the radix tree
 	 */
-	#addToTree(pathname: string, route: RouteEntry): void {
-		let node = this.#root;
+	addToTree(pathname: string, route: RouteEntry): void {
+		let node = this.root;
 		let i = 0;
 		const paramNames: string[] = [];
 
@@ -442,12 +441,12 @@ class RadixTreeExecutor {
 	/**
 	 * Match a pathname against the radix tree (for URL matching)
 	 */
-	#matchTreeByPath(
+	matchTreeByPath(
 		pathname: string,
 	): {node: RadixNode; values: string[]; wildcard?: string} | null {
 		// Param values in path order; each route names them on the way out
 		const values: string[] = [];
-		let node = this.#root;
+		let node = this.root;
 		let i = 0;
 
 		// Handle empty pathname
@@ -509,7 +508,7 @@ class RadixTreeExecutor {
 	/**
 	 * Name a tree match's param values for one of the routes at its node
 	 */
-	#params(
+	params(
 		leaf: RadixLeaf,
 		values: string[],
 		wildcard?: string,
@@ -527,11 +526,11 @@ class RadixTreeExecutor {
 	/**
 	 * Match a pathname against the radix tree (for request handling with method)
 	 */
-	#matchTree(
+	matchTree(
 		pathname: string,
 		method: string,
 	): {entry: RouteEntry; params: Record<string, string>} | null {
-		const result = this.#matchTreeByPath(pathname);
+		const result = this.matchTreeByPath(pathname);
 		if (!result) return null;
 
 		const {node, values, wildcard} = result;
@@ -541,7 +540,7 @@ class RadixTreeExecutor {
 			leaf = node.routes.get("GET");
 		}
 		if (leaf) {
-			return {entry: leaf.route, params: this.#params(leaf, values, wildcard)};
+			return {entry: leaf.route, params: this.params(leaf, values, wildcard)};
 		}
 
 		return null;
@@ -551,19 +550,20 @@ class RadixTreeExecutor {
 	 * Match a URL against registered routes (returns RouteMatch info)
 	 */
 	matchURL(url: string | URL): RouteMatch | null {
-		const urlObj =
-			typeof url === "string" ? new URL(url, "http://localhost") : url;
+		const urlObj = typeof url === "string"
+			? new URL(url, "http://localhost")
+			: url;
 		const pathname = urlObj.pathname;
 
 		// Try radix tree first (fast path for simple routes)
-		const treeResult = this.#matchTreeByPath(pathname);
+		const treeResult = this.matchTreeByPath(pathname);
 		if (treeResult) {
 			const {node, values, wildcard} = treeResult;
 			// Report the first route's pattern and params. /a/:x and /a/:y share
 			// a node, so methods lists every method handle() serves here.
 			const first = node.routes.values().next().value!;
 			return {
-				params: this.#params(first, values, wildcard),
+				params: this.params(first, values, wildcard),
 				methods: Array.from(node.routes.values(), (leaf) => leaf.route.method),
 				name: first.route.name,
 				pattern: first.route.pattern.pathname,
@@ -571,7 +571,7 @@ class RadixTreeExecutor {
 		}
 
 		// Fall back to regex for complex routes
-		for (const {compiled, route} of this.#complexRoutes) {
+		for (const {compiled, route} of this.complexRoutes) {
 			const match = pathname.match(compiled.regex);
 			if (match) {
 				const params: Record<string, string> = {};
@@ -581,7 +581,7 @@ class RadixTreeExecutor {
 					}
 				}
 				// Collect all methods for this pattern
-				const methods = this.#complexRoutes
+				const methods = this.complexRoutes
 					.filter((r) => r.route.pattern.pathname === route.pattern.pathname)
 					.map((r) => r.route.method);
 				return {
@@ -610,7 +610,7 @@ class RadixTreeExecutor {
 		method = method.toUpperCase();
 
 		// Try radix tree first (fast path for simple routes)
-		const treeResult = this.#matchTree(pathname, method);
+		const treeResult = this.matchTree(pathname, method);
 		if (treeResult) {
 			return {
 				handler: treeResult.entry.handler,
@@ -620,7 +620,7 @@ class RadixTreeExecutor {
 		}
 
 		// Fall back to regex for complex routes
-		for (const {compiled, route} of this.#complexRoutes) {
+		for (const {compiled, route} of this.complexRoutes) {
 			// HEAD requests should fall back to GET handler (RFC 7231)
 			const methodMatches =
 				route.method === method ||
@@ -637,16 +637,26 @@ class RadixTreeExecutor {
 						params[compiled.paramNames[i]] = match[i + 1];
 					}
 				}
-				return {
-					handler: route.handler,
-					context: {params},
-					entry: route,
-				};
+				return {handler: route.handler, context: {params}, entry: route};
 			}
 		}
 
 		return null;
 	}
+}
+
+const kRouter = Symbol("router");
+const kPattern = Symbol("pattern");
+const kName = Symbol("name");
+const kSerialize = Symbol("serialize");
+const kMiddlewares = Symbol("middlewares");
+
+export interface RouteBuilder {
+	[kRouter]: Router;
+	[kPattern]: string;
+	[kName]?: string;
+	[kSerialize]: boolean;
+	[kMiddlewares]: Middleware[];
 }
 
 /**
@@ -660,25 +670,19 @@ class RadixTreeExecutor {
  *     .delete(deleteUserHandler);
  */
 export class RouteBuilder {
-	#router: Router;
-	#pattern: string;
-	#name?: string;
-	#serialize: boolean;
-	#middlewares: Middleware[];
-
 	constructor(router: Router, pattern: string, options?: RouteOptions) {
-		this.#router = router;
-		this.#pattern = pattern;
-		this.#name = options?.name;
-		this.#serialize = options?.serialize !== false;
-		this.#middlewares = [];
+		this[kRouter] = router;
+		this[kPattern] = pattern;
+		this[kName] = options?.name;
+		this[kSerialize] = options?.serialize !== false;
+		this[kMiddlewares] = [];
 	}
 
 	/**
 	 * Add route-scoped middleware that only runs when this pattern matches
 	 */
 	use(middleware: Middleware): RouteBuilder {
-		this.#middlewares.push(middleware);
+		this[kMiddlewares].push(middleware);
 		return this;
 	}
 
@@ -686,13 +690,13 @@ export class RouteBuilder {
 	 * Register a GET handler for this route pattern
 	 */
 	get(handler?: Handler): RouteBuilder {
-		this.#router.addRoute(
+		this[kRouter].addRoute(
 			"GET",
-			this.#pattern,
+			this[kPattern],
 			handler,
-			this.#name,
-			this.#middlewares,
-			this.#serialize,
+			this[kName],
+			this[kMiddlewares],
+			this[kSerialize],
 		);
 		return this;
 	}
@@ -701,13 +705,13 @@ export class RouteBuilder {
 	 * Register a POST handler for this route pattern
 	 */
 	post(handler?: Handler): RouteBuilder {
-		this.#router.addRoute(
+		this[kRouter].addRoute(
 			"POST",
-			this.#pattern,
+			this[kPattern],
 			handler,
-			this.#name,
-			this.#middlewares,
-			this.#serialize,
+			this[kName],
+			this[kMiddlewares],
+			this[kSerialize],
 		);
 		return this;
 	}
@@ -716,13 +720,13 @@ export class RouteBuilder {
 	 * Register a PUT handler for this route pattern
 	 */
 	put(handler?: Handler): RouteBuilder {
-		this.#router.addRoute(
+		this[kRouter].addRoute(
 			"PUT",
-			this.#pattern,
+			this[kPattern],
 			handler,
-			this.#name,
-			this.#middlewares,
-			this.#serialize,
+			this[kName],
+			this[kMiddlewares],
+			this[kSerialize],
 		);
 		return this;
 	}
@@ -731,13 +735,13 @@ export class RouteBuilder {
 	 * Register a DELETE handler for this route pattern
 	 */
 	delete(handler?: Handler): RouteBuilder {
-		this.#router.addRoute(
+		this[kRouter].addRoute(
 			"DELETE",
-			this.#pattern,
+			this[kPattern],
 			handler,
-			this.#name,
-			this.#middlewares,
-			this.#serialize,
+			this[kName],
+			this[kMiddlewares],
+			this[kSerialize],
 		);
 		return this;
 	}
@@ -746,13 +750,13 @@ export class RouteBuilder {
 	 * Register a PATCH handler for this route pattern
 	 */
 	patch(handler?: Handler): RouteBuilder {
-		this.#router.addRoute(
+		this[kRouter].addRoute(
 			"PATCH",
-			this.#pattern,
+			this[kPattern],
 			handler,
-			this.#name,
-			this.#middlewares,
-			this.#serialize,
+			this[kName],
+			this[kMiddlewares],
+			this[kSerialize],
 		);
 		return this;
 	}
@@ -761,13 +765,13 @@ export class RouteBuilder {
 	 * Register a HEAD handler for this route pattern
 	 */
 	head(handler?: Handler): RouteBuilder {
-		this.#router.addRoute(
+		this[kRouter].addRoute(
 			"HEAD",
-			this.#pattern,
+			this[kPattern],
 			handler,
-			this.#name,
-			this.#middlewares,
-			this.#serialize,
+			this[kName],
+			this[kMiddlewares],
+			this[kSerialize],
 		);
 		return this;
 	}
@@ -776,13 +780,13 @@ export class RouteBuilder {
 	 * Register an OPTIONS handler for this route pattern
 	 */
 	options(handler?: Handler): RouteBuilder {
-		this.#router.addRoute(
+		this[kRouter].addRoute(
 			"OPTIONS",
-			this.#pattern,
+			this[kPattern],
 			handler,
-			this.#name,
-			this.#middlewares,
-			this.#serialize,
+			this[kName],
+			this[kMiddlewares],
+			this[kSerialize],
 		);
 		return this;
 	}
@@ -801,13 +805,13 @@ export class RouteBuilder {
 			"OPTIONS",
 		];
 		methods.forEach((method) => {
-			this.#router.addRoute(
+			this[kRouter].addRoute(
 				method,
-				this.#pattern,
+				this[kPattern],
 				handler,
-				this.#name,
-				this.#middlewares,
-				this.#serialize,
+				this[kName],
+				this[kMiddlewares],
+				this[kSerialize],
 			);
 		});
 		return this;
@@ -815,8 +819,8 @@ export class RouteBuilder {
 }
 
 type RedirectMatcher =
-	| {kind: "pattern"; mp: MatchPattern; scope?: string}
-	| {kind: "regexp"; re: RegExp; base?: string};
+	{kind: "pattern"; mp: MatchPattern; scope?: string} |
+	{kind: "regexp"; re: RegExp; base?: string};
 
 interface RedirectRecord {
 	entry: RedirectEntry;
@@ -831,26 +835,25 @@ interface RedirectRecord {
  * if the response that reaches it is a 404, thrown or returned.
  */
 type PendingMiddleware =
-	| {generator: ReturnType<GeneratorMiddleware>; fallback?: undefined}
-	| {fallback: RedirectRecord; generator?: undefined};
+	{generator: ReturnType<GeneratorMiddleware>; fallback?: undefined} |
+	{fallback: RedirectRecord; generator?: undefined};
 
 function compileRedirect(entry: RedirectEntry, order: number): RedirectRecord {
 	checkTargetOrigin(entry);
-	const matcher: RedirectMatcher =
-		"pattern" in entry.match
-			? {
-					kind: "pattern",
-					mp: new MatchPattern(entry.match.pattern),
-					scope: entry.match.scope,
-				}
-			: {
-					kind: "regexp",
-					re: new RegExp(
-						entry.match.source,
-						entry.match.flags.replace(/[gy]/g, ""),
-					),
-					base: entry.match.base,
-				};
+	const matcher: RedirectMatcher = "pattern" in entry.match
+		? {
+			kind: "pattern",
+			mp: new MatchPattern(entry.match.pattern),
+			scope: entry.match.scope,
+		}
+		: {
+			kind: "regexp",
+			re: new RegExp(
+				entry.match.source,
+				entry.match.flags.replace(/[gy]/g, ""),
+			),
+			base: entry.match.base,
+		};
 	return {entry, matcher, order};
 }
 
@@ -865,10 +868,9 @@ function toRedirectEntry(
 	options: RedirectOptions,
 ): RedirectEntry {
 	return {
-		match:
-			typeof from === "string"
-				? {pattern: from}
-				: {source: from.source, flags: from.flags},
+		match: typeof from === "string"
+			? {pattern: from}
+			: {source: from.source, flags: from.flags},
 		target: to,
 		status: options.status ?? 301,
 		...(options.fallback ? {fallback: true as const} : {}),
@@ -904,8 +906,9 @@ function redirectLocation(record: RedirectRecord, u: URL): string | null {
 		const pathname = u.pathname;
 		// The request's own text for `base`, which may hold params
 		const covered = base === undefined ? "" : matchPrefix(pathname, base);
-		const path =
-			covered === null ? null : pathname.slice(covered.length) || "/";
+		const path = covered === null
+			? null
+			: pathname.slice(covered.length) || "/";
 		const m = path === null ? null : path.match(matcher.re);
 		if (m) {
 			target = entry.target.replace(
@@ -1014,9 +1017,9 @@ function redirectResponse(record: RedirectRecord, u: URL): Response | null {
 	return location === null
 		? null
 		: new Response(null, {
-				status: record.entry.status,
-				headers: {Location: location},
-			});
+			status: record.entry.status,
+			headers: {Location: location},
+		});
 }
 
 function redirectMiddleware(
@@ -1078,15 +1081,15 @@ function mountRedirect(entry: RedirectEntry, mountPath: string): RedirectEntry {
 				`Cannot mount the redirect from "${entry.match.pattern}": only path patterns can be mounted.`,
 			);
 		}
-		const pattern =
-			entry.match.pattern === "/" ? mountPath : mountPath + entry.match.pattern;
+		const pattern = entry.match.pattern === "/"
+			? mountPath
+			: mountPath + entry.match.pattern;
 		const {scope} = entry.match;
 		return {
 			...entry,
-			match:
-				scope === undefined
-					? {pattern}
-					: {pattern, scope: scope === "/" ? mountPath : mountPath + scope},
+			match: scope === undefined
+				? {pattern}
+				: {pattern, scope: scope === "/" ? mountPath : mountPath + scope},
 			target: targetUnder(entry.target, mountPath),
 		};
 	}
@@ -1131,6 +1134,7 @@ function normalizePathPrefix(path: string): string {
 }
 
 const prefixMatchers = new Map<string, RegExp>();
+
 /** The params of each compiled prefix, in the order of its groups. */
 const prefixParamNames = new Map<string, string[]>();
 
@@ -1162,6 +1166,15 @@ function matchPrefix(pathname: string, prefix: string): string | null {
 	const match = compilePrefix(prefix).exec(pathname);
 	return match === null ? null : match[0];
 }
+
+const kExecutor = Symbol("executor");
+const kRedirectTable = Symbol("redirectTable");
+const kRedirectRecords = Symbol("redirectRecords");
+const kRouteOrder = Symbol("routeOrder");
+const kSeq = Symbol("seq");
+const kUnserialized = Symbol("unserialized");
+const kMaxPathLength = Symbol("maxPathLength");
+const kMounted = Symbol("mounted");
 
 /**
  * The params a prefix captures from `pathname`, with undefined for those that
@@ -1205,10 +1218,32 @@ function prefixContext(
 	}
 	// A view, so that properties middleware adds still reach the handler
 	return new Proxy(context, {
-		get: (target, key) =>
-			key === "params" ? params : Reflect.get(target, key),
+		get: (target, key) => key === "params" ? params : Reflect.get(target, key),
 		set: (target, key, value) => Reflect.set(target, key, value),
 	});
+}
+
+export interface Router {
+	[kExecutor]: RadixTreeExecutor | null;
+
+	/** Every redirect in declaration order, for toJSON() and mount(). */
+	[kRedirectTable]: Array<RedirectRecord & {middleware: MiddlewareEntry}>;
+
+	/** The compiled redirect each redirect middleware entry runs. */
+	[kRedirectRecords]: WeakMap<MiddlewareEntry, RedirectRecord>;
+
+	/** Declaration order of each route, on the same counter as redirects. */
+	[kRouteOrder]: WeakMap<RouteEntry, number>;
+
+	/** Monotonic declaration counter shared by routes and redirects. */
+	[kSeq]: number;
+
+	/** Routes and redirect middleware entries that toJSON() leaves out. */
+	[kUnserialized]: WeakSet<RouteEntry | MiddlewareEntry>;
+	[kMaxPathLength]: number;
+
+	/** Set once this router is mounted; it then rejects new routes. */
+	[kMounted]: boolean;
 }
 
 /**
@@ -1218,42 +1253,64 @@ function prefixContext(
 export class Router {
 	readonly routes: RouteEntry[];
 	readonly middlewares: MiddlewareEntry[];
-	/** Every redirect in declaration order, including those from middleware
-	 * such as trailingSlash(). First match wins. Serializable data. */
+
+	// Every redirect in declaration order, including those from middleware
+	// such as trailingSlash(). First match wins. Serializable data.
 	readonly redirects: RedirectEntry[];
-	#executor: RadixTreeExecutor | null;
-	/** Every redirect in declaration order, for toJSON() and mount(). */
-	#redirectTable: Array<RedirectRecord & {middleware: MiddlewareEntry}>;
-	/** The compiled redirect each redirect middleware entry runs. */
-	#redirectRecords: WeakMap<MiddlewareEntry, RedirectRecord>;
-	/** Declaration order of each route, on the same counter as redirects. */
-	#routeOrder: WeakMap<RouteEntry, number>;
-	/** Monotonic declaration counter shared by routes and redirects. */
-	#seq: number;
-	/** Routes and redirect middleware entries that toJSON() leaves out. */
-	#unserialized: WeakSet<RouteEntry | MiddlewareEntry>;
-	#maxPathLength: number;
-	/** Set once this router is mounted; it then rejects new routes. */
-	#mounted: boolean;
 
 	constructor(options: RouterOptions = {}) {
 		this.routes = [];
 		this.middlewares = [];
 		this.redirects = [];
-		this.#executor = null;
-		this.#redirectTable = [];
-		this.#redirectRecords = new WeakMap();
-		this.#routeOrder = new WeakMap();
-		this.#seq = 0;
-		this.#unserialized = new WeakSet();
+		this[kExecutor] = null;
+		this[kRedirectTable] = [];
+		this[kRedirectRecords] = new WeakMap();
+		this[kRouteOrder] = new WeakMap();
+		this[kSeq] = 0;
+		this[kUnserialized] = new WeakSet();
 		const maxPathLength = options.maxPathLength ?? 2048;
 		if (!(maxPathLength > 0)) {
 			throw new RangeError(
 				"maxPathLength must be a positive number (use Infinity for no limit)",
 			);
 		}
-		this.#maxPathLength = maxPathLength;
-		this.#mounted = false;
+		this[kMaxPathLength] = maxPathLength;
+		this[kMounted] = false;
+	}
+
+	/**
+	 * Reconstruct a **match-only** router from `toJSON()` output (an object or a
+	 * JSON string). `match()` behaves identically to the source router;
+	 * `handle()` 404s by design, because no handlers were serialized. This is
+	 * the client-side half of "client matches, server handles".
+	 */
+	static fromJSON(data: SerializedRouter | string): Router {
+		const parsed: SerializedRouter = typeof data === "string"
+			? JSON.parse(data)
+			: data;
+		if (parsed === null || typeof parsed !== "object") {
+			throw new Error("Cannot deserialize router: expected an object.");
+		}
+		if (parsed.format !== 1) {
+			throw new Error(
+				`Unsupported serialized router format: ${String(parsed.format)}`,
+			);
+		}
+		const router = new Router();
+		for (const entry of parsed.entries) {
+			if ("route" in entry) {
+				// No handler → match-only. handle() falls through to 404.
+				router.addRoute(
+					entry.route.method as HTTPMethod,
+					entry.route.pattern,
+					undefined,
+					entry.route.name,
+				);
+			} else {
+				router.use(redirectMiddleware(entry.redirect));
+			}
+		}
+		return router;
 	}
 
 	/**
@@ -1267,130 +1324,6 @@ export class Router {
 		this.use(redirect(from, to, options));
 	}
 
-	/** @internal Register self-describing middleware as a redirect. */
-	#addMiddlewareRedirect(middlewareEntry: MiddlewareEntry): void {
-		const entry = redirectEntries.get(middlewareEntry.middleware);
-		if (entry === undefined) return;
-		let redirect: RedirectEntry = {...entry, match: {...entry.match}};
-		if (middlewareEntry.pathPrefix) {
-			redirect = scopeRedirect(redirect, middlewareEntry.pathPrefix);
-		}
-		this.#addRedirectRecord(middlewareEntry, redirect);
-	}
-
-	#addRedirectRecord(
-		middlewareEntry: MiddlewareEntry,
-		redirect: RedirectEntry,
-	): void {
-		const record = compileRedirect(redirect, this.#seq++);
-		this.#redirectRecords.set(middlewareEntry, record);
-		this.redirects.push(redirect);
-		this.#redirectTable.push({...record, middleware: middlewareEntry});
-	}
-
-	/**
-	 * The response for `record` redirecting `request`, or null if it does not
-	 * match. A redirect that this router's own redirects would lead back to a
-	 * URL already visited is refused, so the request carries on as if the
-	 * redirect were not there, rather than sending the client around a loop.
-	 */
-	#redirect(record: RedirectRecord, request: Request): Response | null {
-		const from = new URL(request.url);
-		const location = redirectLocation(record, from);
-		if (location === null) {
-			return null;
-		}
-		const {status} = record.entry;
-		if (this.#redirectLoops(from, location, status, request.method)) {
-			logger.error`Redirect loop: ${from.href} to ${location} leads back to a URL already visited, so it was not redirected`;
-			return null;
-		}
-		return new Response(null, {status, headers: {Location: location}});
-	}
-
-	/**
-	 * Whether following this router's redirects from `location` returns to a
-	 * URL already visited. Only redirects declared as data are followed: one
-	 * returned by a handler, other middleware or another server is not seen.
-	 */
-	#redirectLoops(
-		from: URL,
-		location: string,
-		status: number,
-		method: string,
-	): boolean {
-		const seen = new Set([from.href]);
-		let url = new URL(location);
-		for (let hops = 0; hops < MAX_REDIRECT_HOPS; hops++) {
-			if (url.origin !== from.origin) {
-				return false;
-			}
-			if (seen.has(url.href)) {
-				return true;
-			}
-			seen.add(url.href);
-			// Clients repeat the method only after a 307 or 308
-			if (status !== 307 && status !== 308 && method !== "HEAD") {
-				method = "GET";
-			}
-			const next = this.#nextRedirect(url, method);
-			if (next === null) {
-				return false;
-			}
-			url = new URL(next.location);
-			status = next.status;
-		}
-		return false;
-	}
-
-	/**
-	 * Where a request for `url` would be redirected, going by the routes and
-	 * redirects alone. A route that matches is taken to answer, so a fallback
-	 * redirect is only followed where no route matches. With `refuseLoops`, a
-	 * redirect that leads around a loop is passed over, as `handle()` does.
-	 */
-	#nextRedirect(
-		url: URL,
-		method: string,
-		refuseLoops = false,
-	): RedirectResolution | null {
-		if (url.pathname.length > this.#maxPathLength) {
-			return null;
-		}
-		const follow = (record: RedirectRecord): RedirectResolution | null => {
-			const location = redirectLocation(record, url);
-			if (location === null) {
-				return null;
-			}
-			const {status} = record.entry;
-			if (refuseLoops && this.#redirectLoops(url, location, status, method)) {
-				return null;
-			}
-			return {location, status};
-		};
-		const table = this.#redirectTable;
-		for (const record of table) {
-			if (record.entry.fallback) continue;
-			const redirect = follow(record);
-			if (redirect) {
-				return redirect;
-			}
-		}
-		if (this.#ensureCompiled().matchPath(url.pathname, method)) {
-			return null;
-		}
-		// Fallback redirects answer on the way back up the chain, last first
-		for (let i = table.length - 1; i >= 0; i--) {
-			const record = table[i];
-			if (!record.entry.fallback) continue;
-			const redirect = follow(record);
-			if (redirect) {
-				return redirect;
-			}
-		}
-		return null;
-	}
-
 	/**
 	 * What this router's routes and redirects say about a URL, without running
 	 * any handler or middleware: the redirect it would be sent, the route that
@@ -1400,28 +1333,18 @@ export class Router {
 	 */
 	resolve(url: string | URL, method = "GET"): Resolution | null {
 		const u = new URL(url, "http://localhost");
-		const redirect = this.#nextRedirect(u, method, true);
+		const redirect = nextRedirect(this, u, method, true);
 		if (redirect) {
 			return {redirect};
 		}
 		if (
-			u.pathname.length > this.#maxPathLength ||
-			!this.#ensureCompiled().matchPath(u.pathname, method)
+			u.pathname.length > this[kMaxPathLength] ||
+			!ensureCompiled(this).matchPath(u.pathname, method)
 		) {
 			return null;
 		}
 		const route = this.match(u);
 		return route ? {route} : null;
-	}
-
-	/**
-	 * Ensure the executor is compiled and up to date
-	 */
-	#ensureCompiled(): RadixTreeExecutor {
-		if (!this.#executor) {
-			this.#executor = new RadixTreeExecutor(this.routes);
-		}
-		return this.#executor;
 	}
 
 	/**
@@ -1442,36 +1365,37 @@ export class Router {
 		pathPrefixOrMiddleware: string | Middleware,
 		maybeMiddleware?: Middleware,
 	): void {
-		this.#assertNotMounted();
+		assertNotMounted(this);
 		if (typeof pathPrefixOrMiddleware === "string") {
 			// Path-scoped middleware
 			const middleware = maybeMiddleware!;
-			if (!this.#isValidMiddleware(middleware)) {
+			if (!isValidMiddleware(middleware)) {
 				throw new Error(
 					"Invalid middleware type. Must be function or async generator function.",
 				);
 			}
 			// "/admin/" scopes like "/admin", and "/" like global middleware
 			const pathPrefix = normalizePathPrefix(pathPrefixOrMiddleware);
-			const entry: MiddlewareEntry =
-				pathPrefix === "/" ? {middleware} : {middleware, pathPrefix};
+			const entry: MiddlewareEntry = pathPrefix === "/"
+				? {middleware}
+				: {middleware, pathPrefix};
 			if (entry.pathPrefix) {
 				compilePrefix(entry.pathPrefix);
 			}
 			this.middlewares.push(entry);
-			this.#addMiddlewareRedirect(entry);
+			addMiddlewareRedirect(this, entry);
 		} else {
 			// Global middleware
-			if (!this.#isValidMiddleware(pathPrefixOrMiddleware)) {
+			if (!isValidMiddleware(pathPrefixOrMiddleware)) {
 				throw new Error(
 					"Invalid middleware type. Must be function or async generator function.",
 				);
 			}
 			const entry = {middleware: pathPrefixOrMiddleware};
 			this.middlewares.push(entry);
-			this.#addMiddlewareRedirect(entry);
+			addMiddlewareRedirect(this, entry);
 		}
-		this.#executor = null;
+		this[kExecutor] = null;
 	}
 
 	/**
@@ -1500,7 +1424,7 @@ export class Router {
 		middlewares: Middleware[] = [],
 		serialize = true,
 	): void {
-		this.#assertNotMounted();
+		assertNotMounted(this);
 		const matchPattern = new MatchPattern(pattern);
 		if (matchPattern.protocol || matchPattern.hostname || matchPattern.port) {
 			// Only paths are matched, so the route would answer on every host
@@ -1514,14 +1438,14 @@ export class Router {
 			method: method.toUpperCase(),
 			handler,
 			name,
-			middlewares: middlewares,
+			middlewares,
 		};
 		this.routes.push(entry);
-		this.#routeOrder.set(entry, this.#seq++);
+		this[kRouteOrder].set(entry, this[kSeq]++);
 		if (!serialize) {
-			this.#unserialized.add(entry);
+			this[kUnserialized].add(entry);
 		}
-		this.#executor = null;
+		this[kExecutor] = null;
 	}
 
 	/**
@@ -1530,12 +1454,11 @@ export class Router {
 	 * Does not execute handlers - use handle() for that
 	 */
 	match(url: string | URL): RouteMatch | null {
-		const executor = this.#ensureCompiled();
-		const pathname =
-			typeof url === "string"
-				? new URL(url, "http://localhost").pathname
-				: url.pathname;
-		if (pathname.length > this.#maxPathLength) {
+		const executor = ensureCompiled(this);
+		const pathname = typeof url === "string"
+			? new URL(url, "http://localhost").pathname
+			: url.pathname;
+		if (pathname.length > this[kMaxPathLength]) {
 			return null;
 		}
 		return executor.matchURL(url);
@@ -1546,74 +1469,7 @@ export class Router {
 	 * Executes the matched handler with middleware chain
 	 */
 	async handle(request: Request): Promise<Response> {
-		return this.#handle(request);
-	}
-
-	/**
-	 * handle(), with an answer for a route that matched but has no handler:
-	 * `forward` takes the place of the 404. connect() passes one that sends
-	 * the request on to the server.
-	 */
-	async #handle(
-		request: Request,
-		forward?: (request: Request) => Response | Promise<Response>,
-	): Promise<Response> {
-		const executor = this.#ensureCompiled();
-
-		let response: Response;
-		try {
-			if (new URL(request.url).pathname.length > this.#maxPathLength) {
-				throw new HTTPError(414);
-			}
-
-			// Find matching route
-			const matchResult = executor.matchRequest(request);
-			let handler: Handler;
-			let context: RouteContext;
-			let routeMiddleware: Middleware[] = [];
-
-			if (matchResult) {
-				// Route found - use its handler and context
-				handler =
-					matchResult.handler ??
-					forward ??
-					(async () => {
-						throw new NotFound("Route has no handler");
-					});
-				context = matchResult.context;
-				routeMiddleware = matchResult.entry.middlewares;
-			} else {
-				// No route found - use 404 handler and empty context
-				handler = async () => {
-					throw new NotFound();
-				};
-				context = {params: {}};
-			}
-
-			// Execute middleware chain with the handler
-			response = await this.#executeMiddlewareStack(
-				this.middlewares,
-				routeMiddleware,
-				request,
-				context,
-				handler,
-				matchResult !== null && !matchResult.handler,
-			);
-
-			// HEAD requests should return headers only, no body (RFC 7231)
-			if (request.method.toUpperCase() === "HEAD") {
-				response = new Response(null, {
-					status: response.status,
-					statusText: response.statusText,
-					headers: response.headers,
-				});
-			}
-		} catch (error) {
-			// Final catch-all for unhandled errors
-			response = this.#createErrorResponse(error as Error);
-		}
-
-		return response;
+		return handle(this, request);
 	}
 
 	/**
@@ -1674,13 +1530,12 @@ export class Router {
 				body: event.formData,
 				signal,
 			});
-			const response = await this.#handle(request, forward);
+			const response = await handle(this, request, forward);
 
 			// A redirect from the router's own middleware or handlers
-			const location =
-				response.status >= 300 && response.status < 400
-					? response.headers.get("Location")
-					: null;
+			const location = response.status >= 300 && response.status < 400
+				? response.headers.get("Location")
+				: null;
 			if (location !== null) {
 				return new URL(location, url).href;
 			}
@@ -1726,10 +1581,9 @@ export class Router {
 		};
 
 		const onNavigate = (event: NavigateEventLike): void => {
-			const loaded =
-				typeof event.info === "object" && event.info !== null
-					? restarted.get(event.info)
-					: undefined;
+			const loaded = typeof event.info === "object" && event.info !== null
+				? restarted.get(event.info)
+				: undefined;
 			if (loaded) {
 				restarted.delete(event.info as object);
 				if (event.canIntercept) {
@@ -1758,10 +1612,9 @@ export class Router {
 				// Start over at the redirect's target. Where this navigation can be
 				// cancelled, the URL it asked for never gets a history entry; a
 				// back or forward cannot be, so its entry is replaced instead.
-				const history =
-					!event.cancelable || event.navigationType === "replace"
-						? "replace"
-						: "auto";
+				const history = !event.cancelable || event.navigationType === "replace"
+					? "replace"
+					: "auto";
 				if (event.cancelable) {
 					event.preventDefault();
 				}
@@ -1771,9 +1624,7 @@ export class Router {
 
 			// A back or forward cannot be held, so it takes the second path too
 			if (
-				precommit &&
-				event.cancelable &&
-				event.navigationType !== "traverse"
+				precommit && event.cancelable && event.navigationType !== "traverse"
 			) {
 				const history = event.navigationType === "replace" ? "replace" : "auto";
 				let result: LoadedNavigation | undefined;
@@ -1854,7 +1705,7 @@ export class Router {
 	): void {
 		const serialize = options.serialize !== false;
 		// Normalize mount path - ensure it starts with / and doesn't end with /
-		this.#assertNotMounted();
+		assertNotMounted(this);
 		const normalizedMountPath = normalizePathPrefix(mountPath);
 		if (normalizedMountPath !== "/") {
 			compilePrefix(normalizedMountPath);
@@ -1868,10 +1719,8 @@ export class Router {
 			const entry: MiddlewareEntry = {
 				middleware: submiddleware.middleware,
 				pathPrefix: submiddleware.pathPrefix
-					? this.#combinePaths(normalizedMountPath, submiddleware.pathPrefix)
-					: normalizedMountPath === "/"
-						? undefined
-						: normalizedMountPath,
+					? combinePaths(normalizedMountPath, submiddleware.pathPrefix)
+					: normalizedMountPath === "/" ? undefined : normalizedMountPath,
 			};
 			if (entry.pathPrefix) {
 				compilePrefix(entry.pathPrefix);
@@ -1881,21 +1730,21 @@ export class Router {
 
 		// Each item keeps its source in the subrouter, to carry serialize: false
 		const items: Array<
-			| {order: number; source: RouteEntry; route: RouteEntry}
-			| {
-					order: number;
-					source: MiddlewareEntry;
-					middleware: MiddlewareEntry;
-					redirect: RedirectEntry;
-			  }
+			{order: number; source: RouteEntry; route: RouteEntry} |
+			{
+				order: number;
+				source: MiddlewareEntry;
+				middleware: MiddlewareEntry;
+				redirect: RedirectEntry;
+			}
 		> = [];
 		for (const route of subrouter.routes) {
 			items.push({
-				order: subrouter.#routeOrder.get(route)!,
+				order: subrouter[kRouteOrder].get(route)!,
 				source: route,
 				route: {
 					pattern: new MatchPattern(
-						this.#combinePaths(normalizedMountPath, route.pattern.pathname),
+						combinePaths(normalizedMountPath, route.pattern.pathname),
 					),
 					method: route.method,
 					handler: route.handler,
@@ -1904,7 +1753,7 @@ export class Router {
 				},
 			});
 		}
-		for (const record of subrouter.#redirectTable) {
+		for (const record of subrouter[kRedirectTable]) {
 			const redirect = mountRedirect(record.entry, normalizedMountPath);
 			compileRedirect(redirect, 0);
 			items.push({
@@ -1917,278 +1766,24 @@ export class Router {
 		items.sort((a, b) => a.order - b.order);
 
 		// mount() copies the subrouter, so later changes to it would be lost
-		subrouter.#mounted = true;
+		subrouter[kMounted] = true;
 		this.middlewares.push(...middlewares.values());
 		for (const item of items) {
 			if ("route" in item) {
 				this.routes.push(item.route);
-				this.#routeOrder.set(item.route, this.#seq++);
-				if (!serialize || subrouter.#unserialized.has(item.source)) {
-					this.#unserialized.add(item.route);
+				this[kRouteOrder].set(item.route, this[kSeq]++);
+				if (!serialize || subrouter[kUnserialized].has(item.source)) {
+					this[kUnserialized].add(item.route);
 				}
 			} else {
-				this.#addRedirectRecord(item.middleware, item.redirect);
-				if (!serialize || subrouter.#unserialized.has(item.source)) {
-					this.#unserialized.add(item.middleware);
+				addRedirectRecord(this, item.middleware, item.redirect);
+				if (!serialize || subrouter[kUnserialized].has(item.source)) {
+					this[kUnserialized].add(item.middleware);
 				}
 			}
 		}
 
-		this.#executor = null;
-	}
-
-	/**
-	 * Throw if this router has been mounted. mount() copies routes and
-	 * middleware once, so anything added afterwards would silently not apply.
-	 */
-	#assertNotMounted(): void {
-		if (this.#mounted) {
-			throw new Error(
-				"Cannot add routes, middleware or redirects to a router after it has been mounted. Register them before calling mount().",
-			);
-		}
-	}
-
-	/**
-	 * Combine mount path with route pattern
-	 */
-	#combinePaths(mountPath: string, routePattern: string): string {
-		if (mountPath === "/") {
-			return ensureLeadingSlash(routePattern);
-		}
-		// Handle root path specially
-		if (routePattern === "/") {
-			// A mount path that can be empty, like "{/:lang}?", needs the slash
-			// to match "/"
-			return compilePathname(mountPath).regex.test("")
-				? mountPath + "{/}?"
-				: mountPath;
-		}
-
-		return mountPath + ensureLeadingSlash(routePattern);
-	}
-
-	/**
-	 * Validate that a function is valid middleware
-	 */
-	#isValidMiddleware(middleware: Middleware): boolean {
-		const constructorName = middleware.constructor.name;
-		return (
-			constructorName === "AsyncGeneratorFunction" ||
-			constructorName === "GeneratorFunction" ||
-			constructorName === "AsyncFunction" ||
-			constructorName === "Function"
-		);
-	}
-
-	/**
-	 * Detect if a function is a generator middleware
-	 */
-	#isGeneratorMiddleware(middleware: Middleware): boolean {
-		const name = middleware.constructor.name;
-		return name === "GeneratorFunction" || name === "AsyncGeneratorFunction";
-	}
-
-	/**
-	 * Check if a request pathname matches a middleware's path prefix
-	 * Matches on segment boundaries: /admin matches /admin, /admin/, /admin/users
-	 * but NOT /administrator. Prefixes may use pattern syntax, like /:tenant
-	 */
-	#matchesPathPrefix(pathname: string, pathPrefix: string): boolean {
-		return matchPrefix(pathname, pathPrefix) !== null;
-	}
-
-	/**
-	 * Execute a single middleware and track generator state
-	 * Returns true if middleware short-circuited (returned Response early)
-	 */
-	async #executeMiddleware(
-		middleware: Middleware,
-		request: Request,
-		context: RouteContext,
-		runningGenerators: PendingMiddleware[],
-	): Promise<Response | null> {
-		if (this.#isGeneratorMiddleware(middleware)) {
-			const generator = (middleware as GeneratorMiddleware)(request, context);
-			const result = await generator.next();
-
-			if (result.done) {
-				// Early return (0 yields) - check if Response returned for short-circuiting
-				if (result.value) {
-					return result.value;
-				}
-			} else {
-				// Generator yielded - save for later resumption
-				runningGenerators.push({generator});
-			}
-		} else {
-			// Function middleware - execute and check for short-circuit
-			const result = await (middleware as FunctionMiddleware)(request, context);
-			if (result) {
-				// Function middleware returned a Response - short-circuit
-				return result;
-			}
-		}
-		return null;
-	}
-
-	/**
-	 * Execute middleware stack with guaranteed execution using Rack-style LIFO order
-	 * Global/path middleware runs first, then route-scoped middleware, then handler
-	 */
-	async #executeMiddlewareStack(
-		globalMiddlewares: MiddlewareEntry[],
-		routeMiddlewares: Middleware[],
-		request: Request,
-		context: RouteContext,
-		handler: Handler,
-		matchedWithoutHandler: boolean,
-	): Promise<Response> {
-		const runningGenerators: PendingMiddleware[] = [];
-		let currentResponse: Response | null = null;
-
-		// Extract pathname from request URL for prefix matching
-		const requestPathname = new URL(request.url).pathname;
-
-		// Phase 1a: Execute global/path-scoped middleware "before" phases
-		for (const entry of globalMiddlewares) {
-			// Skip middleware if it has a pathPrefix that doesn't match
-			if (
-				entry.pathPrefix &&
-				!this.#matchesPathPrefix(requestPathname, entry.pathPrefix)
-			) {
-				continue;
-			}
-
-			const record = this.#redirectRecords.get(entry);
-			if (record) {
-				if (record.entry.fallback) {
-					// A fallback redirect decides once the rest of the chain has
-					// answered, so it waits here like a generator that yielded. A
-					// match-only router has no handlers to run, so there a
-					// matching route counts as handled.
-					if (!matchedWithoutHandler) {
-						runningGenerators.push({fallback: record});
-					}
-					continue;
-				}
-				// Any other redirect answers here, like middleware that returns
-				// a response
-				currentResponse = this.#redirect(record, request);
-				if (currentResponse) break;
-				continue;
-			}
-
-			currentResponse = await this.#executeMiddleware(
-				entry.middleware,
-				request,
-				entry.pathPrefix
-					? prefixContext(context, requestPathname, entry.pathPrefix)
-					: context,
-				runningGenerators,
-			);
-			if (currentResponse) break; // Short-circuit
-		}
-
-		// Phase 1b: Execute route-scoped middleware "before" phases
-		if (!currentResponse) {
-			for (const middleware of routeMiddlewares) {
-				currentResponse = await this.#executeMiddleware(
-					middleware,
-					request,
-					context,
-					runningGenerators,
-				);
-				if (currentResponse) break; // Short-circuit
-			}
-		}
-
-		// Phase 2: Get handler response if no middleware returned early
-		if (!currentResponse) {
-			// Execute handler
-			let handlerError: Error | null = null;
-			try {
-				currentResponse = await handler(request, context);
-			} catch (error) {
-				handlerError = error as Error;
-			}
-
-			// Handle errors through generator stack if needed
-			if (handlerError) {
-				currentResponse = await this.#handleErrorThroughGenerators(
-					handlerError,
-					runningGenerators,
-					request,
-				);
-			}
-		}
-
-		// Phase 3: Resume all generators in reverse order (LIFO - Last In First Out)
-		// This implements the Rack-style guaranteed execution
-		for (let i = runningGenerators.length - 1; i >= 0; i--) {
-			const {generator, fallback} = runningGenerators[i];
-			if (fallback) {
-				if (currentResponse!.status === 404) {
-					currentResponse =
-						this.#redirect(fallback, request) ?? currentResponse;
-				}
-				continue;
-			}
-			// currentResponse should always be set by this point (from handler or short-circuit)
-			// Use non-null assertion since generators expect a Response
-			const result = await generator.next(currentResponse!);
-			// result.value is the return value (Response | null | undefined), not the yield (Request)
-			if (result.value && result.done) {
-				currentResponse = result.value;
-			}
-		}
-
-		return currentResponse!;
-	}
-
-	/**
-	 * Handle errors by trying generators in reverse order
-	 */
-	async #handleErrorThroughGenerators(
-		error: Error,
-		runningGenerators: PendingMiddleware[],
-		request: Request,
-	): Promise<Response> {
-		// Try error handling starting from the innermost middleware (reverse order)
-		for (let i = runningGenerators.length - 1; i >= 0; i--) {
-			const {generator, fallback} = runningGenerators[i];
-			if (fallback) {
-				// Like a generator, it is done once the error has passed it
-				runningGenerators.splice(i, 1);
-				if (isHTTPError(error) && error.status === 404) {
-					const response = this.#redirect(fallback, request);
-					if (response) {
-						return response;
-					}
-				}
-				continue;
-			}
-
-			try {
-				const result = await generator.throw(error);
-				// When done=true, value is the return type (Response | null | undefined)
-				// When done=false, value is the yield type (Request) - generator caught and re-yielded
-				if (result.done && result.value) {
-					// This generator handled the error - remove it from the stack
-					// so it doesn't get resumed again in phase 3
-					runningGenerators.splice(i, 1);
-					return result.value;
-				}
-			} catch (generatorError) {
-				// This generator rethrew - continue to next generator
-				// Remove this generator from the stack since it failed
-				runningGenerators.splice(i, 1);
-				continue;
-			}
-		}
-
-		// No generator handled the error
-		throw error;
+		this[kExecutor] = null;
 	}
 
 	/**
@@ -2203,9 +1798,9 @@ export class Router {
 	toJSON(): SerializedRouter {
 		const items: Array<{order: number; entry: SerializedEntry}> = [];
 		for (const route of this.routes) {
-			if (this.#unserialized.has(route)) continue;
+			if (this[kUnserialized].has(route)) continue;
 			items.push({
-				order: this.#routeOrder.get(route)!,
+				order: this[kRouteOrder].get(route)!,
 				entry: {
 					route: {
 						pattern: route.pattern.pathname,
@@ -2215,65 +1810,498 @@ export class Router {
 				},
 			});
 		}
-		for (const {entry, order, middleware} of this.#redirectTable) {
-			if (this.#unserialized.has(middleware)) continue;
+		for (const {entry, order, middleware} of this[kRedirectTable]) {
+			if (this[kUnserialized].has(middleware)) continue;
 			items.push({order, entry: {redirect: entry}});
 		}
 		items.sort((a, b) => a.order - b.order);
 		return {format: 1, entries: items.map((it) => it.entry)};
 	}
+}
 
-	/**
-	 * Reconstruct a **match-only** router from `toJSON()` output (an object or a
-	 * JSON string). `match()` behaves identically to the source router;
-	 * `handle()` 404s by design, because no handlers were serialized. This is
-	 * the client-side half of "client matches, server handles".
-	 */
-	static fromJSON(data: SerializedRouter | string): Router {
-		const parsed: SerializedRouter =
-			typeof data === "string" ? JSON.parse(data) : data;
-		if (parsed === null || typeof parsed !== "object") {
-			throw new Error("Cannot deserialize router: expected an object.");
+/** @internal Register self-describing middleware as a redirect. */
+function addMiddlewareRedirect(
+	router: Router,
+	middlewareEntry: MiddlewareEntry,
+): void {
+	const entry = redirectEntries.get(middlewareEntry.middleware);
+	if (entry === undefined) return;
+	let redirect: RedirectEntry = {...entry, match: {...entry.match}};
+	if (middlewareEntry.pathPrefix) {
+		redirect = scopeRedirect(redirect, middlewareEntry.pathPrefix);
+	}
+	addRedirectRecord(router, middlewareEntry, redirect);
+}
+
+function addRedirectRecord(
+	router: Router,
+	middlewareEntry: MiddlewareEntry,
+	redirect: RedirectEntry,
+): void {
+	const record = compileRedirect(redirect, router[kSeq]++);
+	router[kRedirectRecords].set(middlewareEntry, record);
+	router.redirects.push(redirect);
+	router[kRedirectTable].push({...record, middleware: middlewareEntry});
+}
+
+/**
+ * The response for `record` redirecting `request`, or null if it does not
+ * match. A redirect that this router's own redirects would lead back to a
+ * URL already visited is refused, so the request carries on as if the
+ * redirect were not there, rather than sending the client around a loop.
+ */
+function redirectRequest(
+	router: Router,
+	record: RedirectRecord,
+	request: Request,
+): Response | null {
+	const from = new URL(request.url);
+	const location = redirectLocation(record, from);
+	if (location === null) {
+		return null;
+	}
+	const {status} = record.entry;
+	if (redirectLoops(router, from, location, status, request.method)) {
+		logger.error`Redirect loop: ${from.href} to ${location} leads back to a URL already visited, so it was not redirected`;
+		return null;
+	}
+	return new Response(null, {status, headers: {Location: location}});
+}
+
+/**
+ * Whether following this router's redirects from `location` returns to a
+ * URL already visited. Only redirects declared as data are followed: one
+ * returned by a handler, other middleware or another server is not seen.
+ */
+function redirectLoops(
+	router: Router,
+	from: URL,
+	location: string,
+	status: number,
+	method: string,
+): boolean {
+	const seen = new Set([from.href]);
+	let url = new URL(location);
+	for (let hops = 0; hops < MAX_REDIRECT_HOPS; hops++) {
+		if (url.origin !== from.origin) {
+			return false;
 		}
-		if (parsed.format !== 1) {
-			throw new Error(
-				`Unsupported serialized router format: ${String(parsed.format)}`,
+		if (seen.has(url.href)) {
+			return true;
+		}
+		seen.add(url.href);
+		// Clients repeat the method only after a 307 or 308
+		if (status !== 307 && status !== 308 && method !== "HEAD") {
+			method = "GET";
+		}
+		const next = nextRedirect(router, url, method);
+		if (next === null) {
+			return false;
+		}
+		url = new URL(next.location);
+		status = next.status;
+	}
+	return false;
+}
+
+/**
+ * Where a request for `url` would be redirected, going by the routes and
+ * redirects alone. A route that matches is taken to answer, so a fallback
+ * redirect is only followed where no route matches. With `refuseLoops`, a
+ * redirect that leads around a loop is passed over, as `handle()` does.
+ */
+function nextRedirect(
+	router: Router,
+	url: URL,
+	method: string,
+	refuseLoops = false,
+): RedirectResolution | null {
+	if (url.pathname.length > router[kMaxPathLength]) {
+		return null;
+	}
+	const follow = (record: RedirectRecord): RedirectResolution | null => {
+		const location = redirectLocation(record, url);
+		if (location === null) {
+			return null;
+		}
+		const {status} = record.entry;
+		if (refuseLoops && redirectLoops(router, url, location, status, method)) {
+			return null;
+		}
+		return {location, status};
+	};
+	const table = router[kRedirectTable];
+	for (const record of table) {
+		if (record.entry.fallback) continue;
+		const redirect = follow(record);
+		if (redirect) {
+			return redirect;
+		}
+	}
+	if (ensureCompiled(router).matchPath(url.pathname, method)) {
+		return null;
+	}
+	// Fallback redirects answer on the way back up the chain, last first
+	for (let i = table.length - 1; i >= 0; i--) {
+		const record = table[i];
+		if (!record.entry.fallback) continue;
+		const redirect = follow(record);
+		if (redirect) {
+			return redirect;
+		}
+	}
+	return null;
+}
+
+/**
+ * Ensure the executor is compiled and up to date
+ */
+function ensureCompiled(router: Router): RadixTreeExecutor {
+	if (!router[kExecutor]) {
+		router[kExecutor] = new RadixTreeExecutor(router.routes);
+	}
+	return router[kExecutor];
+}
+
+/**
+ * handle(), with an answer for a route that matched but has no handler:
+ * `forward` takes the place of the 404. connect() passes one that sends
+ * the request on to the server.
+ */
+async function handle(
+	router: Router,
+	request: Request,
+	forward?: (request: Request) => Response | Promise<Response>,
+): Promise<Response> {
+	const executor = ensureCompiled(router);
+
+	let response: Response;
+	try {
+		if (new URL(request.url).pathname.length > router[kMaxPathLength]) {
+			throw new HTTPError(414);
+		}
+
+		// Find matching route
+		const matchResult = executor.matchRequest(request);
+		let handler: Handler;
+		let context: RouteContext;
+		let routeMiddleware: Middleware[] = [];
+
+		if (matchResult) {
+			// Route found - use its handler and context
+			handler =
+				matchResult.handler ?? forward ?? (async () => {
+					throw new NotFound("Route has no handler");
+				});
+			context = matchResult.context;
+			routeMiddleware = matchResult.entry.middlewares;
+		} else {
+			// No route found - use 404 handler and empty context
+			handler = async () => {
+				throw new NotFound();
+			};
+			context = {params: {}};
+		}
+
+		// Execute middleware chain with the handler
+		response = await executeMiddlewareStack(
+			router,
+			router.middlewares,
+			routeMiddleware,
+			request,
+			context,
+			handler,
+			matchResult !== null && !matchResult.handler,
+		);
+
+		// HEAD requests should return headers only, no body (RFC 7231)
+		if (request.method.toUpperCase() === "HEAD") {
+			response = new Response(null, {
+				status: response.status,
+				statusText: response.statusText,
+				headers: response.headers,
+			});
+		}
+	} catch (error) {
+		// Final catch-all for unhandled errors
+		response = createErrorResponse(error as Error);
+	}
+
+	return response;
+}
+
+/**
+ * Throw if this router has been mounted. mount() copies routes and
+ * middleware once, so anything added afterwards would silently not apply.
+ */
+function assertNotMounted(router: Router): void {
+	if (router[kMounted]) {
+		throw new Error(
+			"Cannot add routes, middleware or redirects to a router after it has been mounted. Register them before calling mount().",
+		);
+	}
+}
+
+/**
+ * Combine mount path with route pattern
+ */
+function combinePaths(mountPath: string, routePattern: string): string {
+	if (mountPath === "/") {
+		return ensureLeadingSlash(routePattern);
+	}
+	// Handle root path specially
+	if (routePattern === "/") {
+		// A mount path that can be empty, like "{/:lang}?", needs the slash
+		// to match "/"
+		return compilePathname(mountPath).regex.test("")
+			? mountPath + "{/}?"
+			: mountPath;
+	}
+
+	return mountPath + ensureLeadingSlash(routePattern);
+}
+
+/**
+ * Validate that a function is valid middleware
+ */
+function isValidMiddleware(middleware: Middleware): boolean {
+	const constructorName = middleware.constructor.name;
+	return (
+		constructorName === "AsyncGeneratorFunction" ||
+		constructorName === "GeneratorFunction" ||
+		constructorName === "AsyncFunction" ||
+		constructorName === "Function"
+	);
+}
+
+/**
+ * Detect if a function is a generator middleware
+ */
+function isGeneratorMiddleware(middleware: Middleware): boolean {
+	const name = middleware.constructor.name;
+	return name === "GeneratorFunction" || name === "AsyncGeneratorFunction";
+}
+
+/**
+ * Check if a request pathname matches a middleware's path prefix
+ * Matches on segment boundaries: /admin matches /admin, /admin/, /admin/users
+ * but NOT /administrator. Prefixes may use pattern syntax, like /:tenant
+ */
+function matchesPathPrefix(pathname: string, pathPrefix: string): boolean {
+	return matchPrefix(pathname, pathPrefix) !== null;
+}
+
+/**
+ * Execute a single middleware and track generator state
+ * Returns true if middleware short-circuited (returned Response early)
+ */
+async function executeMiddleware(
+	middleware: Middleware,
+	request: Request,
+	context: RouteContext,
+	runningGenerators: PendingMiddleware[],
+): Promise<Response | null> {
+	if (isGeneratorMiddleware(middleware)) {
+		const generator = (middleware as GeneratorMiddleware)(request, context);
+		const result = await generator.next();
+
+		if (result.done) {
+			// Early return (0 yields) - check if Response returned for short-circuiting
+			if (result.value) {
+				return result.value;
+			}
+		} else {
+			// Generator yielded - save for later resumption
+			runningGenerators.push({generator});
+		}
+	} else {
+		// Function middleware - execute and check for short-circuit
+		const result = await (middleware as FunctionMiddleware)(request, context);
+		if (result) {
+			// Function middleware returned a Response - short-circuit
+			return result;
+		}
+	}
+	return null;
+}
+
+/**
+ * Execute middleware stack with guaranteed execution using Rack-style LIFO order
+ * Global/path middleware runs first, then route-scoped middleware, then handler
+ */
+async function executeMiddlewareStack(
+	router: Router,
+	globalMiddlewares: MiddlewareEntry[],
+	routeMiddlewares: Middleware[],
+	request: Request,
+	context: RouteContext,
+	handler: Handler,
+	matchedWithoutHandler: boolean,
+): Promise<Response> {
+	const runningGenerators: PendingMiddleware[] = [];
+	let currentResponse: Response | null = null;
+
+	// Extract pathname from request URL for prefix matching
+	const requestPathname = new URL(request.url).pathname;
+
+	// Phase 1a: Execute global/path-scoped middleware "before" phases
+	for (const entry of globalMiddlewares) {
+		// Skip middleware if it has a pathPrefix that doesn't match
+		if (
+			entry.pathPrefix && !matchesPathPrefix(requestPathname, entry.pathPrefix)
+		) {
+			continue;
+		}
+
+		const record = router[kRedirectRecords].get(entry);
+		if (record) {
+			if (record.entry.fallback) {
+				// A fallback redirect decides once the rest of the chain has
+				// answered, so it waits here like a generator that yielded. A
+				// match-only router has no handlers to run, so there a
+				// matching route counts as handled.
+				if (!matchedWithoutHandler) {
+					runningGenerators.push({fallback: record});
+				}
+				continue;
+			}
+			// Any other redirect answers here, like middleware that returns
+			// a response
+			currentResponse = redirectRequest(router, record, request);
+			if (currentResponse) break;
+			continue;
+		}
+
+		currentResponse = await executeMiddleware(
+			entry.middleware,
+			request,
+			entry.pathPrefix
+				? prefixContext(context, requestPathname, entry.pathPrefix)
+				: context,
+			runningGenerators,
+		);
+		if (currentResponse) break; // Short-circuit
+	}
+
+	// Phase 1b: Execute route-scoped middleware "before" phases
+	if (!currentResponse) {
+		for (const middleware of routeMiddlewares) {
+			currentResponse = await executeMiddleware(
+				middleware,
+				request,
+				context,
+				runningGenerators,
+			);
+			if (currentResponse) break; // Short-circuit
+		}
+	}
+
+	// Phase 2: Get handler response if no middleware returned early
+	if (!currentResponse) {
+		// Execute handler
+		let handlerError: Error | null = null;
+		try {
+			currentResponse = await handler(request, context);
+		} catch (error) {
+			handlerError = error as Error;
+		}
+
+		// Handle errors through generator stack if needed
+		if (handlerError) {
+			currentResponse = await handleErrorThroughGenerators(
+				router,
+				handlerError,
+				runningGenerators,
+				request,
 			);
 		}
-		const router = new Router();
-		for (const entry of parsed.entries) {
-			if ("route" in entry) {
-				// No handler → match-only. handle() falls through to 404.
-				router.addRoute(
-					entry.route.method as HTTPMethod,
-					entry.route.pattern,
-					undefined,
-					entry.route.name,
-				);
-			} else {
-				router.use(redirectMiddleware(entry.redirect));
+	}
+
+	// Phase 3: Resume all generators in reverse order (LIFO - Last In First Out)
+	// This implements the Rack-style guaranteed execution
+	for (let i = runningGenerators.length - 1; i >= 0; i--) {
+		const {generator, fallback} = runningGenerators[i];
+		if (fallback) {
+			if (currentResponse!.status === 404) {
+				currentResponse =
+					redirectRequest(router, fallback, request) ?? currentResponse;
 			}
+			continue;
 		}
-		return router;
+		// currentResponse should always be set by this point (from handler or short-circuit)
+		// Use non-null assertion since generators expect a Response
+		const result = await generator.next(currentResponse!);
+		// result.value is the return value (Response | null | undefined), not the yield (Request)
+		if (result.value && result.done) {
+			currentResponse = result.value;
+		}
 	}
 
-	/**
-	 * Create an error response for unhandled errors
-	 * Uses HTTPError.toResponse() for consistent error formatting
-	 */
-	#createErrorResponse(error: Error): Response {
-		// Only be verbose when explicitly in development. An unset MODE must not
-		// leak stack traces to clients, so this fails closed.
-		const isDev = import.meta.env?.MODE === "development";
-		if (isDev && !isHTTPError(error)) {
-			logger.error`Unhandled error: ${error}`;
+	return currentResponse!;
+}
+
+/**
+ * Handle errors by trying generators in reverse order
+ */
+async function handleErrorThroughGenerators(
+	router: Router,
+	error: Error,
+	runningGenerators: PendingMiddleware[],
+	request: Request,
+): Promise<Response> {
+	// Try error handling starting from the innermost middleware (reverse order)
+	for (let i = runningGenerators.length - 1; i >= 0; i--) {
+		const {generator, fallback} = runningGenerators[i];
+		if (fallback) {
+			// Like a generator, it is done once the error has passed it
+			runningGenerators.splice(i, 1);
+			if (isHTTPError(error) && error.status === 404) {
+				const response = redirectRequest(router, fallback, request);
+				if (response) {
+					return response;
+				}
+			}
+			continue;
 		}
 
-		// Convert to HTTPError for consistent response format
-		const httpError = isHTTPError(error)
-			? (error as HTTPError)
-			: new InternalServerError(error.message, {cause: error});
-
-		return httpError.toResponse(isDev);
+		try {
+			const result = await generator.throw(error);
+			// When done=true, value is the return type (Response | null | undefined)
+			// When done=false, value is the yield type (Request) - generator caught and re-yielded
+			if (result.done && result.value) {
+				// This generator handled the error - remove it from the stack
+				// so it doesn't get resumed again in phase 3
+				runningGenerators.splice(i, 1);
+				return result.value;
+			}
+		} catch (generatorError) {
+			// This generator rethrew - continue to next generator
+			// Remove this generator from the stack since it failed
+			runningGenerators.splice(i, 1);
+			continue;
+		}
 	}
+
+	// No generator handled the error
+	throw error;
+}
+
+/**
+ * Create an error response for unhandled errors
+ * Uses HTTPError.toResponse() for consistent error formatting
+ */
+function createErrorResponse(error: Error): Response {
+	// Only be verbose when explicitly in development. An unset MODE must not
+	// leak stack traces to clients, so this fails closed.
+	const isDev = import.meta.env?.MODE === "development";
+	if (isDev && !isHTTPError(error)) {
+		logger.error`Unhandled error: ${error}`;
+	}
+
+	// Convert to HTTPError for consistent response format
+	const httpError = isHTTPError(error)
+		? (error as HTTPError)
+		: new InternalServerError(error.message, {cause: error});
+
+	return httpError.toResponse(isDev);
 }

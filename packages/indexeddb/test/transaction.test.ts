@@ -1,4 +1,5 @@
-import {describe, expect, it, beforeEach} from "bun:test";
+import {beforeEach, describe, expect, it} from "bun:test";
+
 import {IDBFactory} from "../src/internal/factory.js";
 import {MemoryBackend} from "../src/memory.js";
 
@@ -323,12 +324,11 @@ describe("conformance regressions (review batch 2)", () => {
 			const s = db.createObjectStore("s");
 			for (let i = 0; i < 5; i++) s.put(i, i);
 		});
-		const run = (count: any) =>
-			new Promise<number>((resolve, reject) => {
-				const req = db.transaction("s").objectStore("s").getAll(null, count);
-				req.onsuccess = () => resolve(req.result.length);
-				req.onerror = () => reject(req.error);
-			});
+		const run = (count: any) => new Promise<number>((resolve, reject) => {
+			const req = db.transaction("s").objectStore("s").getAll(null, count);
+			req.onsuccess = () => resolve(req.result.length);
+			req.onerror = () => reject(req.error);
+		});
 		expect(await run(null)).toBe(5);
 		expect(await run(0)).toBe(5);
 		expect(await run(2)).toBe(2);

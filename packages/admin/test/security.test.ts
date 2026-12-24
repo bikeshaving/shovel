@@ -1,7 +1,8 @@
-import {test, expect, describe, beforeAll, beforeEach} from "bun:test";
-import {z, table} from "@b9g/zen";
-import {getLogger} from "@logtape/logtape";
 import {Router} from "@b9g/router";
+import {table, z} from "@b9g/zen";
+import {getLogger} from "@logtape/logtape";
+import {beforeAll, beforeEach, describe, expect, test} from "bun:test";
+
 import type {
 	AdminConfig,
 	AdminRouter as AdminRouterType,
@@ -11,15 +12,9 @@ import type {
 // Test Setup
 // ============================================================================
 
-const users = table("users", {
-	id: z.number().db.primary(),
-	name: z.string(),
-});
+const users = table("users", {id: z.number().db.primary(), name: z.string()});
 
-const tags = table("tags", {
-	slug: z.string().db.primary(),
-	label: z.string(),
-});
+const tags = table("tags", {slug: z.string().db.primary(), label: z.string()});
 
 type Row = Record<string, unknown>;
 
@@ -30,7 +25,7 @@ const tables = new Map<unknown, Map<unknown, Row>>([
 ]);
 let nextId = 100;
 
-const fakeDb = {
+const fakeDB = {
 	all: (t: unknown) => async () => [...tables.get(t)!.values()],
 	get: async (t: unknown, id: unknown) => tables.get(t)!.get(id) ?? null,
 	insert: async (t: unknown, data: Row) => {
@@ -54,7 +49,7 @@ beforeAll(async () => {
 	// admin.tsx reads self.loggers at import time, so stub globals first
 	Object.assign(globalThis, {
 		loggers: {get: (categories: string[]) => getLogger(categories)},
-		databases: {get: () => fakeDb},
+		databases: {get: () => fakeDB},
 	});
 	({AdminRouter} = await import("../src/admin.jsx"));
 });
@@ -84,10 +79,7 @@ function get(path: string, headers: HeadersInit = {}): Request {
 function post(
 	path: string,
 	body: Record<string, string> = {},
-	headers: HeadersInit = {
-		"Sec-Fetch-Site": "same-origin",
-		Origin: origin,
-	},
+	headers: HeadersInit = {"Sec-Fetch-Site": "same-origin", Origin: origin},
 ): Request {
 	return new Request(origin + path, {
 		method: "POST",
@@ -105,23 +97,22 @@ const denyAll = () => false;
 
 describe("authorization", () => {
 	test("constructor refuses to build without authorize", () => {
-		expect(
-			() =>
-				new AdminRouter({
-					database: "main",
-					schema: {users},
-				} as unknown as AdminConfig),
+		expect(() =>
+			new AdminRouter(
+				{database: "main", schema: {users}} as unknown as AdminConfig,
+			),
 		).toThrow(/authorize/);
 	});
 
 	test("constructor rejects non-function authorize values", () => {
-		expect(
-			() =>
-				new AdminRouter({
+		expect(() =>
+			new AdminRouter(
+				{
 					database: "main",
 					schema: {users},
 					authorize: true,
-				} as unknown as AdminConfig),
+				} as unknown as AdminConfig,
+			),
 		).toThrow(/authorize/);
 	});
 

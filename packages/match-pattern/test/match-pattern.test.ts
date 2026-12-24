@@ -1,4 +1,4 @@
-import {test, expect, describe} from "bun:test";
+import {describe, expect, test} from "bun:test";
 
 import {MatchPattern, URLPattern} from "../src/index.js";
 
@@ -43,9 +43,8 @@ describe("MatchPattern", () => {
 			pathname: "/api/posts",
 			search: "type=:type&sort=:sort",
 		});
-		const url = new URL(
-			"http://example.com/api/posts?type=blog&sort=date&extra=value",
-		);
+		const url =
+			new URL("http://example.com/api/posts?type=blog&sort=date&extra=value");
 
 		expect(pattern.test(url)).toBe(true);
 	});
@@ -55,9 +54,8 @@ describe("MatchPattern", () => {
 			pathname: "/api/:version/posts/:id",
 			search: "format=:format",
 		});
-		const url = new URL(
-			"http://example.com/api/v1/posts/123?format=json&page=1",
-		);
+		const url =
+			new URL("http://example.com/api/v1/posts/123?format=json&page=1");
 		const result = pattern.exec(url);
 
 		expect(result?.params).toEqual({
@@ -142,9 +140,8 @@ describe("Unified params", () => {
 	});
 
 	test("hasOwnProperty works on params", () => {
-		const result = new MatchPattern("/users/:id").exec(
-			"http://example.com/users/1",
-		);
+		const result =
+			new MatchPattern("/users/:id").exec("http://example.com/users/1");
 		// eslint-disable-next-line no-prototype-builtins -- the point of the test
 		expect(result!.params.hasOwnProperty("id")).toBe(true);
 	});

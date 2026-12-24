@@ -1,6 +1,7 @@
-import {describe, expect, it} from "bun:test";
-import {runInNewContext} from "node:vm";
 import {join} from "node:path";
+import {runInNewContext} from "node:vm";
+
+import {describe, expect, it} from "bun:test";
 
 /** Bundle a file the way a browser build would. */
 async function bundle(...path: string[]): Promise<string> {

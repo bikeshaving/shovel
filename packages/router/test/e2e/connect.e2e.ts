@@ -6,15 +6,16 @@
  * comma-separated list to run fewer, such as `E2E_BROWSERS=chromium`.
  */
 import {
-	test,
-	expect,
-	describe,
-	beforeAll,
 	afterAll,
+	beforeAll,
 	beforeEach,
+	describe,
+	expect,
+	test,
 } from "bun:test";
 import {chromium, firefox, webkit} from "playwright";
 import type {Browser, BrowserType, Page} from "playwright";
+
 import {Router} from "../../src/index.js";
 import {trailingSlash} from "../../src/middleware.js";
 
@@ -46,8 +47,7 @@ function makeRouter(held: boolean): Router {
 		}
 		const url = new URL(request.url);
 		documents.push(url.pathname + url.search);
-		return new Response(
-			`<!doctype html>
+		const html = `<!doctype html>
 <title>e2e</title>
 <nav>
 	<a id="home" href="/">home</a>
@@ -73,9 +73,8 @@ function makeRouter(held: boolean): Router {
 	window.__ROUTES__ = ${JSON.stringify(JSON.stringify(router))};
 	${held ? "" : "window.__PRECOMMIT__ = false;"}
 </script>
-<script type="module" src="/app.js"></script>`,
-			{status, headers: {"Content-Type": "text/html"}},
-		);
+<script type="module" src="/app.js"></script>`;
+		return new Response(html, {status, headers: {"Content-Type": "text/html"}});
 	};
 
 	router.use(trailingSlash("strip"));
@@ -109,9 +108,8 @@ function makeRouter(held: boolean): Router {
 		.get((request) => page("secret", request));
 	router
 		.route("/app.js", {serialize: false})
-		.get(
-			() =>
-				new Response(script, {headers: {"Content-Type": "text/javascript"}}),
+		.get(() =>
+			new Response(script, {headers: {"Content-Type": "text/javascript"}}),
 		);
 	return router;
 }
@@ -140,11 +138,9 @@ async function loads(page: Page): Promise<string[]> {
 }
 
 async function entries(page: Page): Promise<string[]> {
-	return page.evaluate(() =>
-		(globalThis as any).navigation
-			.entries()
-			.map((entry: {url: string}) => new URL(entry.url).pathname),
-	);
+	return page.evaluate(() => (globalThis as any).navigation
+		.entries()
+		.map((entry: {url: string}) => new URL(entry.url).pathname));
 }
 
 function view(page: Page): Promise<string | null> {
@@ -165,10 +161,8 @@ async function waitForView(page: Page, text: string): Promise<void> {
 // Tests
 // ============================================================================
 
-const modes = names.flatMap((name) => [
-	{name, held: true},
-	{name, held: false},
-]);
+const modes =
+	names.flatMap((name) => [{name, held: true}, {name, held: false}]);
 
 for (const {name, held} of modes) {
 	const mode = held ? "" : ", without precommit handlers";
@@ -213,9 +207,8 @@ for (const {name, held} of modes) {
 
 		test("the browser has a Navigation API", async () => {
 			expect(await page.evaluate(() => "navigation" in globalThis)).toBe(true);
-			const precommit = await page.evaluate(
-				() => (globalThis as any).__precommit__,
-			);
+			const precommit =
+				await page.evaluate(() => (globalThis as any).__precommit__);
 			if (name === "chromium") {
 				expect(precommit).toBe(held);
 			}

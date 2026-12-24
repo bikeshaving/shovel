@@ -11,28 +11,29 @@
  * synchronous API.
  */
 
-import {encodeKey, validateKey, extractKeyFromValue} from "./internal/key.js";
-import {ConstraintError} from "./internal/errors.js";
-import type {
-	EncodedKey,
-	KeyRangeSpec,
-	ObjectStoreMeta,
-	IndexMeta,
-	DatabaseMeta,
-	CursorDirection,
-	StoredRecord,
-} from "./internal/types.js";
+import {existsSync, mkdirSync, readdirSync, unlinkSync} from "node:fs";
+import {join} from "node:path";
+import type * as NodeSQLite from "node:sqlite";
+import {deserialize, serialize} from "node:v8";
+
 import type {
 	IDBBackend,
 	IDBBackendConnection,
-	IDBBackendTransaction,
 	IDBBackendCursor,
+	IDBBackendTransaction,
 	IDBValueCodec,
 } from "./internal/backend.js";
-
-import {mkdirSync, existsSync, unlinkSync, readdirSync} from "node:fs";
-import {join} from "node:path";
-import {serialize, deserialize} from "node:v8";
+import {ConstraintError} from "./internal/errors.js";
+import {encodeKey, extractKeyFromValue, validateKey} from "./internal/key.js";
+import type {
+	CursorDirection,
+	DatabaseMeta,
+	EncodedKey,
+	IndexMeta,
+	KeyRangeSpec,
+	ObjectStoreMeta,
+	StoredRecord,
+} from "./internal/types.js";
 
 /** Values go to disk in V8's serialization format, as BLOBs. */
 const sqliteCodec: IDBValueCodec = {
@@ -107,7 +108,7 @@ function loadDriver(): Promise<void> {
 				});
 			}
 		}
-		let nodeSQLite: typeof import("node:sqlite") | undefined;
+		let nodeSQLite: typeof NodeSQLite | undefined;
 		try {
 			nodeSQLite = await import("node:sqlite");
 		} catch (error) {
@@ -251,17 +252,17 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 class HybridCursor implements IDBBackendCursor {
-	#db: SQLiteDB;
-	#storeId: number;
-	#range: KeyRangeSpec | undefined;
-	#forward: boolean;
-	#generation: GenerationRef;
-	#snapshotGen: number;
-	#snapshot: Array<{key: Uint8Array; value: Uint8Array}>;
-	#snapshotIdx: number;
-	#currentKey: Uint8Array;
-	#currentValue: Uint8Array;
-	#exhausted: boolean;
+	db: SQLiteDB;
+	storeId: number;
+	range: KeyRangeSpec | undefined;
+	forward: boolean;
+	generation: GenerationRef;
+	snapshotGen: number;
+	snapshot: Array<{key: Uint8Array; value: Uint8Array}>;
+	snapshotIdx: number;
+	currentKey: Uint8Array;
+	currentValue: Uint8Array;
+	exhausted: boolean;
 
 	constructor(
 		db: SQLiteDB,
@@ -272,111 +273,106 @@ class HybridCursor implements IDBBackendCursor {
 		snapshot: Array<{key: Uint8Array; value: Uint8Array}>,
 		exhausted: boolean,
 	) {
-		this.#db = db;
-		this.#storeId = storeId;
-		this.#range = range;
-		this.#forward = direction === "next" || direction === "nextunique";
-		this.#generation = generation;
-		this.#snapshotGen = generation.value;
-		this.#snapshot = snapshot;
-		this.#snapshotIdx = 0;
-		this.#currentKey = snapshot[0].key;
-		this.#currentValue = snapshot[0].value;
-		this.#exhausted = exhausted;
+		this.db = db;
+		this.storeId = storeId;
+		this.range = range;
+		this.forward = direction === "next" || direction === "nextunique";
+		this.generation = generation;
+		this.snapshotGen = generation.value;
+		this.snapshot = snapshot;
+		this.snapshotIdx = 0;
+		this.currentKey = snapshot[0].key;
+		this.currentValue = snapshot[0].value;
+		this.exhausted = exhausted;
 	}
 
 	get primaryKey(): EncodedKey {
-		return this.#currentKey;
+		return this.currentKey;
 	}
+
 	get key(): EncodedKey {
-		return this.#currentKey;
+		return this.currentKey;
 	}
+
 	get value(): Uint8Array {
-		return this.#currentValue;
+		return this.currentValue;
 	}
 
 	continue(): boolean {
-		if (this.#generation.value === this.#snapshotGen) {
+		if (this.generation.value === this.snapshotGen) {
 			// Fast path: no mutations, use snapshot
-			this.#snapshotIdx++;
-			if (this.#snapshotIdx < this.#snapshot.length) {
-				this.#currentKey = this.#snapshot[this.#snapshotIdx].key;
-				this.#currentValue = this.#snapshot[this.#snapshotIdx].value;
+			this.snapshotIdx++;
+			if (this.snapshotIdx < this.snapshot.length) {
+				this.currentKey = this.snapshot[this.snapshotIdx].key;
+				this.currentValue = this.snapshot[this.snapshotIdx].value;
 				return true;
 			}
 			// Batch exhausted — load next batch if more records exist
-			if (!this.#exhausted) {
-				this.#loadBatch();
-				if (this.#snapshot.length > 0) {
-					this.#snapshotIdx = 0;
-					this.#currentKey = this.#snapshot[0].key;
-					this.#currentValue = this.#snapshot[0].value;
+			if (!this.exhausted) {
+				this.loadBatch();
+				if (this.snapshot.length > 0) {
+					this.snapshotIdx = 0;
+					this.currentKey = this.snapshot[0].key;
+					this.currentValue = this.snapshot[0].value;
 					return true;
 				}
 			}
 			return false;
 		}
 		// Slow path: store was mutated, re-query from current position
-		const cmpOp = this.#forward ? ">" : "<";
-		const order = this.#forward ? "ASC" : "DESC";
-		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(
-			this.#range,
-		);
-		this.#snapshot = this.#db
+		const cmpOp = this.forward ? ">" : "<";
+		const order = this.forward ? "ASC" : "DESC";
+		const {sql: rangeSql, params: rangeParams} =
+			buildRangeConditions(this.range);
+		this.snapshot = this.db
 			.query(
 				`SELECT key, value FROM _idb_records WHERE store_id = ? AND key ${cmpOp} ?${rangeSql} ORDER BY key ${order} LIMIT ${CURSOR_BATCH_SIZE}`,
-			)
-			.all(this.#storeId, this.#currentKey, ...rangeParams) as Array<{
+			).all(this.storeId, this.currentKey, ...rangeParams) as Array<{
 			key: Uint8Array;
 			value: Uint8Array;
 		}>;
-		if (this.#snapshot.length === 0) return false;
-		this.#exhausted = this.#snapshot.length < CURSOR_BATCH_SIZE;
-		this.#snapshotIdx = 0;
-		this.#snapshotGen = this.#generation.value;
-		this.#currentKey = this.#snapshot[0].key;
-		this.#currentValue = this.#snapshot[0].value;
+		if (this.snapshot.length === 0) return false;
+		this.exhausted = this.snapshot.length < CURSOR_BATCH_SIZE;
+		this.snapshotIdx = 0;
+		this.snapshotGen = this.generation.value;
+		this.currentKey = this.snapshot[0].key;
+		this.currentValue = this.snapshot[0].value;
 		return true;
 	}
 
-	#loadBatch(): void {
-		const cmpOp = this.#forward ? ">" : "<";
-		const order = this.#forward ? "ASC" : "DESC";
-		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(
-			this.#range,
-		);
-		this.#snapshot = this.#db
+	loadBatch(): void {
+		const cmpOp = this.forward ? ">" : "<";
+		const order = this.forward ? "ASC" : "DESC";
+		const {sql: rangeSql, params: rangeParams} =
+			buildRangeConditions(this.range);
+		this.snapshot = this.db
 			.query(
 				`SELECT key, value FROM _idb_records WHERE store_id = ? AND key ${cmpOp} ?${rangeSql} ORDER BY key ${order} LIMIT ${CURSOR_BATCH_SIZE}`,
-			)
-			.all(this.#storeId, this.#currentKey, ...rangeParams) as Array<{
+			).all(this.storeId, this.currentKey, ...rangeParams) as Array<{
 			key: Uint8Array;
 			value: Uint8Array;
 		}>;
-		this.#exhausted = this.#snapshot.length < CURSOR_BATCH_SIZE;
+		this.exhausted = this.snapshot.length < CURSOR_BATCH_SIZE;
 	}
 }
 
 class HybridIndexCursor implements IDBBackendCursor {
-	#db: SQLiteDB;
-	#storeId: number;
-	#indexId: number;
-	#range: KeyRangeSpec | undefined;
-	#direction: CursorDirection;
-	#unique: boolean;
-	#forward: boolean;
-	#generation: GenerationRef;
-	#snapshotGen: number;
-	#snapshot: Array<{
-		key: Uint8Array;
-		primaryKey: Uint8Array;
-		value: Uint8Array;
-	}>;
-	#snapshotIdx: number;
-	#currentKey: Uint8Array;
-	#currentPrimaryKey: Uint8Array;
-	#currentValue: Uint8Array;
-	#exhausted: boolean;
+	db: SQLiteDB;
+	storeId: number;
+	indexId: number;
+	range: KeyRangeSpec | undefined;
+	direction: CursorDirection;
+	unique: boolean;
+	forward: boolean;
+	generation: GenerationRef;
+	snapshotGen: number;
+	snapshot: Array<{key: Uint8Array; primaryKey: Uint8Array; value: Uint8Array}>;
+
+	snapshotIdx: number;
+	currentKey: Uint8Array;
+	currentPrimaryKey: Uint8Array;
+	currentValue: Uint8Array;
+	exhausted: boolean;
 
 	constructor(
 		db: SQLiteDB,
@@ -392,90 +388,91 @@ class HybridIndexCursor implements IDBBackendCursor {
 		}>,
 		exhausted: boolean,
 	) {
-		this.#db = db;
-		this.#storeId = storeId;
-		this.#indexId = indexId;
-		this.#range = range;
-		this.#direction = direction;
-		this.#unique = direction === "nextunique" || direction === "prevunique";
-		this.#forward = direction === "next" || direction === "nextunique";
-		this.#generation = generation;
-		this.#snapshotGen = generation.value;
-		this.#snapshot = snapshot;
-		this.#snapshotIdx = 0;
-		this.#currentKey = snapshot[0].key;
-		this.#currentPrimaryKey = snapshot[0].primaryKey;
-		this.#currentValue = snapshot[0].value;
-		this.#exhausted = exhausted;
+		this.db = db;
+		this.storeId = storeId;
+		this.indexId = indexId;
+		this.range = range;
+		this.direction = direction;
+		this.unique = direction === "nextunique" || direction === "prevunique";
+		this.forward = direction === "next" || direction === "nextunique";
+		this.generation = generation;
+		this.snapshotGen = generation.value;
+		this.snapshot = snapshot;
+		this.snapshotIdx = 0;
+		this.currentKey = snapshot[0].key;
+		this.currentPrimaryKey = snapshot[0].primaryKey;
+		this.currentValue = snapshot[0].value;
+		this.exhausted = exhausted;
 	}
 
 	get primaryKey(): EncodedKey {
-		return this.#currentPrimaryKey;
+		return this.currentPrimaryKey;
 	}
+
 	get key(): EncodedKey {
-		return this.#currentKey;
+		return this.currentKey;
 	}
+
 	get value(): Uint8Array {
-		return this.#currentValue;
+		return this.currentValue;
 	}
 
 	continue(): boolean {
-		if (this.#generation.value === this.#snapshotGen) {
+		if (this.generation.value === this.snapshotGen) {
 			// Fast path: no mutations, use snapshot
-			const prevKey = this.#currentKey;
-			this.#snapshotIdx++;
+			const prevKey = this.currentKey;
+			this.snapshotIdx++;
 			// For *unique directions, skip entries with the same index key
-			if (this.#unique) {
+			if (this.unique) {
 				while (
-					this.#snapshotIdx < this.#snapshot.length &&
-					bytesEqual(this.#snapshot[this.#snapshotIdx].key, prevKey)
+					this.snapshotIdx < this.snapshot.length &&
+					bytesEqual(this.snapshot[this.snapshotIdx].key, prevKey)
 				) {
-					this.#snapshotIdx++;
+					this.snapshotIdx++;
 				}
 			}
-			if (this.#snapshotIdx < this.#snapshot.length) {
-				this.#currentKey = this.#snapshot[this.#snapshotIdx].key;
-				this.#currentPrimaryKey = this.#snapshot[this.#snapshotIdx].primaryKey;
-				this.#currentValue = this.#snapshot[this.#snapshotIdx].value;
+			if (this.snapshotIdx < this.snapshot.length) {
+				this.currentKey = this.snapshot[this.snapshotIdx].key;
+				this.currentPrimaryKey = this.snapshot[this.snapshotIdx].primaryKey;
+				this.currentValue = this.snapshot[this.snapshotIdx].value;
 				return true;
 			}
 			// Batch exhausted — load next batch if more records exist
-			if (!this.#exhausted) {
-				this.#loadBatch();
+			if (!this.exhausted) {
+				this.loadBatch();
 				// For unique: skip entries with the same key as the last entry we returned
-				if (this.#unique) {
+				if (this.unique) {
 					let i = 0;
 					while (
-						i < this.#snapshot.length &&
-						bytesEqual(this.#snapshot[i].key, prevKey)
+						i < this.snapshot.length &&
+						bytesEqual(this.snapshot[i].key, prevKey)
 					) {
 						i++;
 					}
 					if (i > 0) {
-						this.#snapshot = this.#snapshot.slice(i);
+						this.snapshot = this.snapshot.slice(i);
 					}
 				}
-				if (this.#snapshot.length > 0) {
-					this.#snapshotIdx = 0;
-					this.#currentKey = this.#snapshot[0].key;
-					this.#currentPrimaryKey = this.#snapshot[0].primaryKey;
-					this.#currentValue = this.#snapshot[0].value;
+				if (this.snapshot.length > 0) {
+					this.snapshotIdx = 0;
+					this.currentKey = this.snapshot[0].key;
+					this.currentPrimaryKey = this.snapshot[0].primaryKey;
+					this.currentValue = this.snapshot[0].value;
 					return true;
 				}
 			}
 			return false;
 		}
 		// Slow path: store was mutated, re-query from current position
-		const order = this.#forward ? "ASC" : "DESC";
-		const pkOrder = this.#direction === "prevunique" ? "ASC" : order;
+		const order = this.forward ? "ASC" : "DESC";
+		const pkOrder = this.direction === "prevunique" ? "ASC" : order;
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(
-			this.#range,
+			this.range,
 			"ie",
 		);
-		const {sql: positionSql, params: positionParams} =
-			this.#positionCondition();
+		const {sql: positionSql, params: positionParams} = this.positionCondition();
 
-		this.#snapshot = this.#db
+		this.snapshot = this.db
 			.query(
 				`SELECT ie.key, ie.primary_key AS primaryKey, r.value FROM _idb_index_entries ie
 			JOIN _idb_records r ON r.store_id = ? AND r.key = ie.primary_key
@@ -483,52 +480,52 @@ class HybridIndexCursor implements IDBBackendCursor {
 			ORDER BY ie.key ${order}, ie.primary_key ${pkOrder} LIMIT ${CURSOR_BATCH_SIZE}`,
 			)
 			.all(
-				this.#storeId,
-				this.#indexId,
+				this.storeId,
+				this.indexId,
 				...positionParams,
 				...rangeParams,
-			) as Array<{key: Uint8Array; primaryKey: Uint8Array; value: Uint8Array}>;
-		if (this.#snapshot.length === 0) return false;
-		this.#exhausted = this.#snapshot.length < CURSOR_BATCH_SIZE;
-		this.#snapshotIdx = 0;
-		this.#snapshotGen = this.#generation.value;
-		this.#currentKey = this.#snapshot[0].key;
-		this.#currentPrimaryKey = this.#snapshot[0].primaryKey;
-		this.#currentValue = this.#snapshot[0].value;
+			) as Array<{
+			key: Uint8Array;
+			primaryKey: Uint8Array;
+			value: Uint8Array;
+		}>;
+		if (this.snapshot.length === 0) return false;
+		this.exhausted = this.snapshot.length < CURSOR_BATCH_SIZE;
+		this.snapshotIdx = 0;
+		this.snapshotGen = this.generation.value;
+		this.currentKey = this.snapshot[0].key;
+		this.currentPrimaryKey = this.snapshot[0].primaryKey;
+		this.currentValue = this.snapshot[0].value;
 		return true;
 	}
 
-	#positionCondition(): {sql: string; params: any[]} {
-		if (this.#unique) {
-			const cmpOp = this.#forward ? ">" : "<";
+	positionCondition(): {sql: string; params: any[]} {
+		if (this.unique) {
+			const cmpOp = this.forward ? ">" : "<";
+			return {sql: ` AND ie.key ${cmpOp} ?`, params: [this.currentKey]};
+		} else if (this.forward) {
 			return {
-				sql: ` AND ie.key ${cmpOp} ?`,
-				params: [this.#currentKey],
-			};
-		} else if (this.#forward) {
-			return {
-				sql: ` AND (ie.key > ? OR (ie.key = ? AND ie.primary_key > ?))`,
-				params: [this.#currentKey, this.#currentKey, this.#currentPrimaryKey],
+				sql: " AND (ie.key > ? OR (ie.key = ? AND ie.primary_key > ?))",
+				params: [this.currentKey, this.currentKey, this.currentPrimaryKey],
 			};
 		} else {
 			return {
-				sql: ` AND (ie.key < ? OR (ie.key = ? AND ie.primary_key < ?))`,
-				params: [this.#currentKey, this.#currentKey, this.#currentPrimaryKey],
+				sql: " AND (ie.key < ? OR (ie.key = ? AND ie.primary_key < ?))",
+				params: [this.currentKey, this.currentKey, this.currentPrimaryKey],
 			};
 		}
 	}
 
-	#loadBatch(): void {
-		const order = this.#forward ? "ASC" : "DESC";
-		const pkOrder = this.#direction === "prevunique" ? "ASC" : order;
+	loadBatch(): void {
+		const order = this.forward ? "ASC" : "DESC";
+		const pkOrder = this.direction === "prevunique" ? "ASC" : order;
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(
-			this.#range,
+			this.range,
 			"ie",
 		);
-		const {sql: positionSql, params: positionParams} =
-			this.#positionCondition();
+		const {sql: positionSql, params: positionParams} = this.positionCondition();
 
-		this.#snapshot = this.#db
+		this.snapshot = this.db
 			.query(
 				`SELECT ie.key, ie.primary_key AS primaryKey, r.value FROM _idb_index_entries ie
 			JOIN _idb_records r ON r.store_id = ? AND r.key = ie.primary_key
@@ -536,12 +533,16 @@ class HybridIndexCursor implements IDBBackendCursor {
 			ORDER BY ie.key ${order}, ie.primary_key ${pkOrder} LIMIT ${CURSOR_BATCH_SIZE}`,
 			)
 			.all(
-				this.#storeId,
-				this.#indexId,
+				this.storeId,
+				this.indexId,
 				...positionParams,
 				...rangeParams,
-			) as Array<{key: Uint8Array; primaryKey: Uint8Array; value: Uint8Array}>;
-		this.#exhausted = this.#snapshot.length < CURSOR_BATCH_SIZE;
+			) as Array<{
+			key: Uint8Array;
+			primaryKey: Uint8Array;
+			value: Uint8Array;
+		}>;
+		this.exhausted = this.snapshot.length < CURSOR_BATCH_SIZE;
 	}
 }
 
@@ -602,13 +603,14 @@ function loadMetadataCache(db: SQLiteDB): MetadataCache {
 // ============================================================================
 
 class SQLiteTransaction implements IDBBackendTransaction {
-	#db: SQLiteDB;
-	#readonly: boolean;
-	#aborted: boolean;
-	#cache: MetadataCache;
-	#backend: SQLiteBackend | null;
-	#name: string;
-	#released: boolean;
+	db: SQLiteDB;
+	readonly: boolean;
+	aborted: boolean;
+	cache: MetadataCache;
+	backend: SQLiteBackend | null;
+	name: string;
+	released: boolean;
+
 	/** Shared generation counter — cursors use this to detect mutations. */
 	_generation: GenerationRef;
 
@@ -619,45 +621,45 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		backend?: SQLiteBackend,
 		name?: string,
 	) {
-		this.#db = db;
-		this.#readonly = mode === "readonly";
-		this.#aborted = false;
-		this.#cache = cache;
+		this.db = db;
+		this.readonly = mode === "readonly";
+		this.aborted = false;
+		this.cache = cache;
 		// The transaction holds its own reference on the shared handle so the
 		// db stays open for its entire lifetime — including a deferred commit
 		// that runs after the owning connection was closed (db.close() while a
 		// transaction is still auto-committing). Released exactly once on
 		// commit/abort. Without this, the last connection.close() could evict
 		// the handle out from under a pending commit ("Database has closed").
-		this.#backend = backend ?? null;
-		this.#name = name ?? "";
-		this.#released = false;
-		this.#backend?._acquireHandle(this.#name);
+		this.backend = backend ?? null;
+		this.name = name ?? "";
+		this.released = false;
+		this.backend?._acquireHandle(this.name);
 		this._generation = {value: 0};
 
 		// Readonly: no SQL-level transaction needed (reads see committed state).
 		// Readwrite/versionchange: BEGIN IMMEDIATE for write serialization.
-		if (!this.#readonly) {
+		if (!this.readonly) {
 			db.exec("BEGIN IMMEDIATE");
 		}
 	}
 
-	#release(): void {
-		if (this.#released) return;
-		this.#released = true;
-		this.#backend?._releaseHandle(this.#name);
+	release(): void {
+		if (this.released) return;
+		this.released = true;
+		this.backend?._releaseHandle(this.name);
 	}
 
-	#getStoreId(name: string): number {
-		const id = this.#cache.storeIds.get(name);
+	getStoreId(name: string): number {
+		const id = this.cache.storeIds.get(name);
 		if (id === undefined) {
 			throw new Error(`Store "${name}" not found`);
 		}
 		return id;
 	}
 
-	#getIndexId(storeName: string, indexName: string): number {
-		const id = this.#cache.indexIds.get(`${storeName}/${indexName}`);
+	getIndexId(storeName: string, indexName: string): number {
+		const id = this.cache.indexIds.get(`${storeName}/${indexName}`);
 		if (id === undefined) {
 			throw new Error(`Index "${indexName}" not found on store "${storeName}"`);
 		}
@@ -667,7 +669,7 @@ class SQLiteTransaction implements IDBBackendTransaction {
 	// ---- Schema operations ----
 
 	createObjectStore(meta: ObjectStoreMeta): void {
-		const row = this.#db
+		const row = this.db
 			.query(
 				"INSERT INTO _idb_stores (name, key_path, auto_increment, current_key) VALUES (?, ?, ?, ?) RETURNING id",
 			)
@@ -677,65 +679,64 @@ class SQLiteTransaction implements IDBBackendTransaction {
 				meta.autoIncrement ? 1 : 0,
 				0,
 			) as any;
-		this.#cache.storeIds.set(meta.name, row.id);
+		this.cache.storeIds.set(meta.name, row.id);
 	}
 
 	deleteObjectStore(name: string): void {
-		const storeId = this.#getStoreId(name);
+		const storeId = this.getStoreId(name);
 		// Manual cascade: index entries → records → indexes → store
-		this.#db
+		this.db
 			.query(
 				"DELETE FROM _idb_index_entries WHERE index_id IN (SELECT id FROM _idb_indexes WHERE store_id = ?)",
-			)
-			.run(storeId);
-		this.#db.query("DELETE FROM _idb_records WHERE store_id = ?").run(storeId);
-		this.#db.query("DELETE FROM _idb_indexes WHERE store_id = ?").run(storeId);
-		this.#db.query("DELETE FROM _idb_stores WHERE id = ?").run(storeId);
-		this.#cache.storeIds.delete(name);
-		for (const [key] of this.#cache.indexIds) {
+			).run(storeId);
+		this.db.query("DELETE FROM _idb_records WHERE store_id = ?").run(storeId);
+		this.db.query("DELETE FROM _idb_indexes WHERE store_id = ?").run(storeId);
+		this.db.query("DELETE FROM _idb_stores WHERE id = ?").run(storeId);
+		this.cache.storeIds.delete(name);
+		for (const [key] of this.cache.indexIds) {
 			if (key.startsWith(name + "/")) {
-				this.#cache.indexIds.delete(key);
-				this.#cache.indexMeta.delete(key);
+				this.cache.indexIds.delete(key);
+				this.cache.indexMeta.delete(key);
 			}
 		}
-		this.#cache.storeIndexes.delete(name);
+		this.cache.storeIndexes.delete(name);
 	}
 
 	renameObjectStore(oldName: string, newName: string): void {
-		const storeId = this.#cache.storeIds.get(oldName);
+		const storeId = this.cache.storeIds.get(oldName);
 		if (storeId === undefined) return;
-		this.#db
+		this.db
 			.query("UPDATE _idb_stores SET name = ? WHERE id = ?")
 			.run(encodeName(newName), storeId);
-		this.#db
+		this.db
 			.query("UPDATE _idb_indexes SET store_name = ? WHERE store_id = ?")
 			.run(encodeName(newName), storeId);
-		this.#cache.storeIds.delete(oldName);
-		this.#cache.storeIds.set(newName, storeId);
-		for (const [key, indexId] of [...this.#cache.indexIds]) {
+		this.cache.storeIds.delete(oldName);
+		this.cache.storeIds.set(newName, storeId);
+		for (const [key, indexId] of [...this.cache.indexIds]) {
 			if (key.startsWith(oldName + "/")) {
 				const indexName = key.slice(oldName.length + 1);
 				const newKey = `${newName}/${indexName}`;
-				this.#cache.indexIds.delete(key);
-				this.#cache.indexIds.set(newKey, indexId);
-				const meta = this.#cache.indexMeta.get(key)!;
-				this.#cache.indexMeta.delete(key);
-				this.#cache.indexMeta.set(newKey, {...meta, storeName: newName});
+				this.cache.indexIds.delete(key);
+				this.cache.indexIds.set(newKey, indexId);
+				const meta = this.cache.indexMeta.get(key)!;
+				this.cache.indexMeta.delete(key);
+				this.cache.indexMeta.set(newKey, {...meta, storeName: newName});
 			}
 		}
-		const storeIdxs = this.#cache.storeIndexes.get(oldName);
+		const storeIdxs = this.cache.storeIndexes.get(oldName);
 		if (storeIdxs) {
-			this.#cache.storeIndexes.delete(oldName);
+			this.cache.storeIndexes.delete(oldName);
 			for (const entry of storeIdxs) {
 				entry.meta = {...entry.meta, storeName: newName};
 			}
-			this.#cache.storeIndexes.set(newName, storeIdxs);
+			this.cache.storeIndexes.set(newName, storeIdxs);
 		}
 	}
 
 	createIndex(meta: IndexMeta): void {
-		const storeId = this.#getStoreId(meta.storeName);
-		const row = this.#db
+		const storeId = this.getStoreId(meta.storeName);
+		const row = this.db
 			.query(
 				'INSERT INTO _idb_indexes (store_id, name, store_name, key_path, "unique", multi_entry) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
 			)
@@ -749,17 +750,17 @@ class SQLiteTransaction implements IDBBackendTransaction {
 			) as any;
 		const indexId = row.id;
 		const key = `${meta.storeName}/${meta.name}`;
-		this.#cache.indexIds.set(key, indexId);
-		this.#cache.indexMeta.set(key, meta);
-		let arr = this.#cache.storeIndexes.get(meta.storeName);
+		this.cache.indexIds.set(key, indexId);
+		this.cache.indexMeta.set(key, meta);
+		let arr = this.cache.storeIndexes.get(meta.storeName);
 		if (!arr) {
 			arr = [];
-			this.#cache.storeIndexes.set(meta.storeName, arr);
+			this.cache.storeIndexes.set(meta.storeName, arr);
 		}
 		arr.push({id: indexId, meta});
 
 		// Populate from existing records
-		const records = this.#db
+		const records = this.db
 			.query("SELECT key, value FROM _idb_records WHERE store_id = ?")
 			.all(storeId) as any[];
 		for (const record of records) {
@@ -769,22 +770,22 @@ class SQLiteTransaction implements IDBBackendTransaction {
 			} catch (_error) {
 				continue;
 			}
-			this.#addToIndex(meta, indexId, record.key, decoded);
+			this.addToIndex(meta, indexId, record.key, decoded);
 		}
 	}
 
 	deleteIndex(storeName: string, indexName: string): void {
 		const key = `${storeName}/${indexName}`;
-		const indexId = this.#cache.indexIds.get(key);
+		const indexId = this.cache.indexIds.get(key);
 		if (indexId !== undefined) {
 			// Manual cascade: index entries → index
-			this.#db
+			this.db
 				.query("DELETE FROM _idb_index_entries WHERE index_id = ?")
 				.run(indexId);
-			this.#db.query("DELETE FROM _idb_indexes WHERE id = ?").run(indexId);
-			this.#cache.indexIds.delete(key);
-			this.#cache.indexMeta.delete(key);
-			const arr = this.#cache.storeIndexes.get(storeName);
+			this.db.query("DELETE FROM _idb_indexes WHERE id = ?").run(indexId);
+			this.cache.indexIds.delete(key);
+			this.cache.indexMeta.delete(key);
+			const arr = this.cache.storeIndexes.get(storeName);
 			if (arr) {
 				const i = arr.findIndex((e) => e.id === indexId);
 				if (i >= 0) arr.splice(i, 1);
@@ -794,18 +795,18 @@ class SQLiteTransaction implements IDBBackendTransaction {
 
 	renameIndex(storeName: string, oldName: string, newName: string): void {
 		const oldKey = `${storeName}/${oldName}`;
-		const indexId = this.#cache.indexIds.get(oldKey);
+		const indexId = this.cache.indexIds.get(oldKey);
 		if (indexId === undefined) return;
-		this.#db
+		this.db
 			.query("UPDATE _idb_indexes SET name = ? WHERE id = ?")
 			.run(encodeName(newName), indexId);
 		const newKey = `${storeName}/${newName}`;
-		this.#cache.indexIds.delete(oldKey);
-		this.#cache.indexIds.set(newKey, indexId);
-		const newMeta = {...this.#cache.indexMeta.get(oldKey)!, name: newName};
-		this.#cache.indexMeta.delete(oldKey);
-		this.#cache.indexMeta.set(newKey, newMeta);
-		const arr = this.#cache.storeIndexes.get(storeName);
+		this.cache.indexIds.delete(oldKey);
+		this.cache.indexIds.set(newKey, indexId);
+		const newMeta = {...this.cache.indexMeta.get(oldKey)!, name: newName};
+		this.cache.indexMeta.delete(oldKey);
+		this.cache.indexMeta.set(newKey, newMeta);
+		const arr = this.cache.storeIndexes.get(storeName);
 		if (arr) {
 			const entry = arr.find((e) => e.id === indexId);
 			if (entry) entry.meta = newMeta;
@@ -815,12 +816,11 @@ class SQLiteTransaction implements IDBBackendTransaction {
 	// ---- Data operations ----
 
 	get(storeName: string, key: EncodedKey): StoredRecord | undefined {
-		const storeId = this.#getStoreId(storeName);
-		const row = this.#db
+		const storeId = this.getStoreId(storeName);
+		const row = this.db
 			.query(
 				"SELECT key, value FROM _idb_records WHERE store_id = ? AND key = ?",
-			)
-			.get(storeId, key);
+			).get(storeId, key);
 		if (!row) return undefined;
 		return row as StoredRecord;
 	}
@@ -830,14 +830,13 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): StoredRecord[] {
-		const storeId = this.#getStoreId(storeName);
+		const storeId = this.getStoreId(storeName);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(range);
 		const limit = count !== undefined ? ` LIMIT ${count}` : "";
-		return this.#db
+		return this.db
 			.query(
 				`SELECT key, value FROM _idb_records WHERE store_id = ?${rangeSql} ORDER BY key ASC${limit}`,
-			)
-			.all(storeId, ...rangeParams) as StoredRecord[];
+			).all(storeId, ...rangeParams) as StoredRecord[];
 	}
 
 	getAllKeys(
@@ -845,50 +844,47 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): EncodedKey[] {
-		const storeId = this.#getStoreId(storeName);
+		const storeId = this.getStoreId(storeName);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(range);
 		const limit = count !== undefined ? ` LIMIT ${count}` : "";
-		const rows = this.#db
+		const rows = this.db
 			.query(
 				`SELECT key FROM _idb_records WHERE store_id = ?${rangeSql} ORDER BY key ASC${limit}`,
-			)
-			.all(storeId, ...rangeParams);
+			).all(storeId, ...rangeParams);
 		return rows.map((row: any) => row.key as Uint8Array);
 	}
 
 	put(storeName: string, key: EncodedKey, value: Uint8Array): void {
-		const storeId = this.#getStoreId(storeName);
+		const storeId = this.getStoreId(storeName);
 		const hasIndexes =
-			(this.#cache.storeIndexes.get(storeName)?.length ?? 0) > 0;
+			(this.cache.storeIndexes.get(storeName)?.length ?? 0) > 0;
 		if (hasIndexes) {
-			this.#db.exec("SAVEPOINT put_op");
+			this.db.exec("SAVEPOINT put_op");
 			try {
-				this.#removeFromIndexes(storeName, key);
-				this.#db
+				this.removeFromIndexes(storeName, key);
+				this.db
 					.query(
 						"INSERT OR REPLACE INTO _idb_records (store_id, key, value) VALUES (?, ?, ?)",
-					)
-					.run(storeId, key, value);
-				this.#addToAllIndexes(storeName, storeId, key, value);
-				this.#db.exec("RELEASE put_op");
+					).run(storeId, key, value);
+				this.addToAllIndexes(storeName, storeId, key, value);
+				this.db.exec("RELEASE put_op");
 			} catch (e) {
-				this.#db.exec("ROLLBACK TO put_op");
-				this.#db.exec("RELEASE put_op");
+				this.db.exec("ROLLBACK TO put_op");
+				this.db.exec("RELEASE put_op");
 				throw e;
 			}
 		} else {
-			this.#db
+			this.db
 				.query(
 					"INSERT OR REPLACE INTO _idb_records (store_id, key, value) VALUES (?, ?, ?)",
-				)
-				.run(storeId, key, value);
+				).run(storeId, key, value);
 		}
 		this._generation.value++;
 	}
 
 	add(storeName: string, key: EncodedKey, value: Uint8Array): void {
-		const storeId = this.#getStoreId(storeName);
-		const existing = this.#db
+		const storeId = this.getStoreId(storeName);
+		const existing = this.db
 			.query("SELECT 1 FROM _idb_records WHERE store_id = ? AND key = ?")
 			.get(storeId, key);
 		if (existing) {
@@ -897,75 +893,71 @@ class SQLiteTransaction implements IDBBackendTransaction {
 			);
 		}
 		const hasIndexes =
-			(this.#cache.storeIndexes.get(storeName)?.length ?? 0) > 0;
+			(this.cache.storeIndexes.get(storeName)?.length ?? 0) > 0;
 		if (hasIndexes) {
-			this.#db.exec("SAVEPOINT add_op");
+			this.db.exec("SAVEPOINT add_op");
 			try {
-				this.#db
+				this.db
 					.query(
 						"INSERT INTO _idb_records (store_id, key, value) VALUES (?, ?, ?)",
-					)
-					.run(storeId, key, value);
-				this.#addToAllIndexes(storeName, storeId, key, value);
-				this.#db.exec("RELEASE add_op");
+					).run(storeId, key, value);
+				this.addToAllIndexes(storeName, storeId, key, value);
+				this.db.exec("RELEASE add_op");
 			} catch (e) {
-				this.#db.exec("ROLLBACK TO add_op");
-				this.#db.exec("RELEASE add_op");
+				this.db.exec("ROLLBACK TO add_op");
+				this.db.exec("RELEASE add_op");
 				throw e;
 			}
 		} else {
-			this.#db
+			this.db
 				.query(
 					"INSERT INTO _idb_records (store_id, key, value) VALUES (?, ?, ?)",
-				)
-				.run(storeId, key, value);
+				).run(storeId, key, value);
 		}
 		this._generation.value++;
 	}
 
 	delete(storeName: string, range: KeyRangeSpec): void {
-		const storeId = this.#getStoreId(storeName);
+		const storeId = this.getStoreId(storeName);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(range);
 		// Delete index entries for matching records using direct index IDs
-		const indexes = this.#cache.storeIndexes.get(storeName);
+		const indexes = this.cache.storeIndexes.get(storeName);
 		if (indexes && indexes.length > 0) {
 			const ids = indexes.map((i) => i.id).join(",");
-			this.#db
+			this.db
 				.query(
 					`DELETE FROM _idb_index_entries WHERE index_id IN (${ids}) AND primary_key IN (
 					SELECT key FROM _idb_records WHERE store_id = ?${rangeSql}
 				)`,
-				)
-				.run(storeId, ...rangeParams);
+				).run(storeId, ...rangeParams);
 		}
 		// Delete records
-		this.#db
+		this.db
 			.query(`DELETE FROM _idb_records WHERE store_id = ?${rangeSql}`)
 			.run(storeId, ...rangeParams);
 		this._generation.value++;
 	}
 
 	clear(storeName: string): void {
-		const storeId = this.#getStoreId(storeName);
-		const indexes = this.#cache.storeIndexes.get(storeName);
+		const storeId = this.getStoreId(storeName);
+		const indexes = this.cache.storeIndexes.get(storeName);
 		if (indexes && indexes.length > 0) {
 			const ids = indexes.map((i) => i.id).join(",");
-			this.#db
+			this.db
 				.query(`DELETE FROM _idb_index_entries WHERE index_id IN (${ids})`)
 				.run();
 		}
-		this.#db.query("DELETE FROM _idb_records WHERE store_id = ?").run(storeId);
+		this.db.query("DELETE FROM _idb_records WHERE store_id = ?").run(storeId);
 		this._generation.value++;
 	}
 
 	count(storeName: string, range?: KeyRangeSpec): number {
-		const storeId = this.#getStoreId(storeName);
+		const storeId = this.getStoreId(storeName);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(range);
-		const row = this.#db
+		const row = this.db
 			.query(
 				`SELECT COUNT(*) as count FROM _idb_records WHERE store_id = ?${rangeSql}`,
-			)
-			.get(storeId, ...rangeParams);
+			).get(storeId, ...rangeParams);
 		return row?.count ?? 0;
 	}
 
@@ -976,16 +968,15 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		indexName: string,
 		key: EncodedKey,
 	): StoredRecord | undefined {
-		const storeId = this.#getStoreId(storeName);
-		const indexId = this.#getIndexId(storeName, indexName);
-		const row = this.#db
+		const storeId = this.getStoreId(storeName);
+		const indexId = this.getIndexId(storeName, indexName);
+		const row = this.db
 			.query(
 				`SELECT ie.primary_key AS key, r.value FROM _idb_index_entries ie
 				JOIN _idb_records r ON r.store_id = ? AND r.key = ie.primary_key
 				WHERE ie.index_id = ? AND ie.key = ?
 				ORDER BY ie.primary_key ASC LIMIT 1`,
-			)
-			.get(storeId, indexId, key) as StoredRecord | null;
+			).get(storeId, indexId, key) as StoredRecord | null;
 		if (!row) return undefined;
 		return row;
 	}
@@ -996,21 +987,20 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): StoredRecord[] {
-		const storeId = this.#getStoreId(storeName);
-		const indexId = this.#getIndexId(storeName, indexName);
+		const storeId = this.getStoreId(storeName);
+		const indexId = this.getIndexId(storeName, indexName);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(
 			range,
 			"ie",
 		);
 		const limit = count !== undefined ? ` LIMIT ${count}` : "";
-		return this.#db
+		return this.db
 			.query(
 				`SELECT ie.primary_key AS key, r.value FROM _idb_index_entries ie
 				JOIN _idb_records r ON r.store_id = ? AND r.key = ie.primary_key
 				WHERE ie.index_id = ?${rangeSql}
 				ORDER BY ie.key ASC, ie.primary_key ASC${limit}`,
-			)
-			.all(storeId, indexId, ...rangeParams) as StoredRecord[];
+			).all(storeId, indexId, ...rangeParams) as StoredRecord[];
 	}
 
 	indexGetAllKeys(
@@ -1019,10 +1009,10 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): EncodedKey[] {
-		const indexId = this.#getIndexId(storeName, indexName);
+		const indexId = this.getIndexId(storeName, indexName);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(range);
 		const limit = count !== undefined ? ` LIMIT ${count}` : "";
-		return this.#db
+		return this.db
 			.query(
 				`SELECT primary_key FROM _idb_index_entries WHERE index_id = ?${rangeSql}
 				ORDER BY key ASC, primary_key ASC${limit}`,
@@ -1036,13 +1026,12 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		indexName: string,
 		range?: KeyRangeSpec,
 	): number {
-		const indexId = this.#getIndexId(storeName, indexName);
+		const indexId = this.getIndexId(storeName, indexName);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(range);
-		const row = this.#db
+		const row = this.db
 			.query(
 				`SELECT COUNT(*) as count FROM _idb_index_entries WHERE index_id = ?${rangeSql}`,
-			)
-			.get(indexId, ...rangeParams);
+			).get(indexId, ...rangeParams);
 		return row?.count ?? 0;
 	}
 
@@ -1053,14 +1042,13 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		direction: CursorDirection = "next",
 	): IDBBackendCursor | null {
-		const storeId = this.#getStoreId(storeName);
+		const storeId = this.getStoreId(storeName);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(range);
 		const order = directionToOrder(direction);
-		const snapshot = this.#db
+		const snapshot = this.db
 			.query(
 				`SELECT key, value FROM _idb_records WHERE store_id = ?${rangeSql} ORDER BY key ${order} LIMIT ${CURSOR_BATCH_SIZE}`,
-			)
-			.all(storeId, ...rangeParams) as Array<{
+			).all(storeId, ...rangeParams) as Array<{
 			key: Uint8Array;
 			value: Uint8Array;
 		}>;
@@ -1068,7 +1056,7 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		if (snapshot.length === 0) return null;
 
 		return new HybridCursor(
-			this.#db,
+			this.db,
 			storeId,
 			range,
 			direction,
@@ -1092,8 +1080,8 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		direction: CursorDirection = "next",
 	): IDBBackendCursor | null {
-		const storeId = this.#getStoreId(storeName);
-		const indexId = this.#getIndexId(storeName, indexName);
+		const storeId = this.getStoreId(storeName);
+		const indexId = this.getIndexId(storeName, indexName);
 		const order = directionToOrder(direction);
 		const {sql: rangeSql, params: rangeParams} = buildRangeConditions(
 			range,
@@ -1102,14 +1090,13 @@ class SQLiteTransaction implements IDBBackendTransaction {
 
 		// For prevunique, use ASC primary key to get the first record per key
 		const pkOrder = direction === "prevunique" ? "ASC" : order;
-		const snapshot = this.#db
+		const snapshot = this.db
 			.query(
 				`SELECT ie.key, ie.primary_key AS primaryKey, r.value FROM _idb_index_entries ie
 				JOIN _idb_records r ON r.store_id = ? AND r.key = ie.primary_key
 				WHERE ie.index_id = ?${rangeSql}
 				ORDER BY ie.key ${order}, ie.primary_key ${pkOrder} LIMIT ${CURSOR_BATCH_SIZE}`,
-			)
-			.all(storeId, indexId, ...rangeParams) as Array<{
+			).all(storeId, indexId, ...rangeParams) as Array<{
 			key: Uint8Array;
 			primaryKey: Uint8Array;
 			value: Uint8Array;
@@ -1118,7 +1105,7 @@ class SQLiteTransaction implements IDBBackendTransaction {
 		if (snapshot.length === 0) return null;
 
 		return new HybridIndexCursor(
-			this.#db,
+			this.db,
 			storeId,
 			indexId,
 			range,
@@ -1141,42 +1128,39 @@ class SQLiteTransaction implements IDBBackendTransaction {
 	// ---- Auto-increment ----
 
 	nextAutoIncrementKey(storeName: string): number {
-		const storeId = this.#getStoreId(storeName);
-		const row = this.#db
+		const storeId = this.getStoreId(storeName);
+		const row = this.db
 			.query("SELECT current_key FROM _idb_stores WHERE id = ?")
 			.get(storeId) as any;
 		if (row && row.current_key >= 2 ** 53) {
 			throw ConstraintError("Key generator has reached its maximum value");
 		}
-		const updated = this.#db
+		const updated = this.db
 			.query(
 				"UPDATE _idb_stores SET current_key = current_key + 1 WHERE id = ? RETURNING current_key",
-			)
-			.get(storeId) as any;
+			).get(storeId) as any;
 		return updated.current_key;
 	}
 
 	maybeUpdateKeyGenerator(storeName: string, key: number): void {
-		const storeId = this.#getStoreId(storeName);
+		const storeId = this.getStoreId(storeName);
 		const newValue = Math.min(Math.floor(key), 2 ** 53);
-		this.#db
+		this.db
 			.query(
 				"UPDATE _idb_stores SET current_key = ? WHERE id = ? AND current_key < ?",
-			)
-			.run(newValue, storeId, newValue);
+			).run(newValue, storeId, newValue);
 	}
 
 	getAutoIncrementCurrent(storeName: string): number {
-		const storeId = this.#getStoreId(storeName);
-		const row = this.#db
-			.query("SELECT current_key FROM _idb_stores WHERE id = ?")
-			.get(storeId);
+		const storeId = this.getStoreId(storeName);
+		const row = this.db
+			.query("SELECT current_key FROM _idb_stores WHERE id = ?").get(storeId);
 		return row?.current_key ?? 0;
 	}
 
 	setAutoIncrementCurrent(storeName: string, value: number): void {
-		const storeId = this.#getStoreId(storeName);
-		this.#db
+		const storeId = this.getStoreId(storeName);
+		this.db
 			.query("UPDATE _idb_stores SET current_key = ? WHERE id = ?")
 			.run(value, storeId);
 	}
@@ -1185,54 +1169,52 @@ class SQLiteTransaction implements IDBBackendTransaction {
 
 	commit(): void {
 		try {
-			if (!this.#aborted && !this.#readonly) {
-				this.#db.exec("COMMIT");
+			if (!this.aborted && !this.readonly) {
+				this.db.exec("COMMIT");
 			}
 		} finally {
-			this.#release();
+			this.release();
 		}
 	}
 
 	abort(): void {
-		this.#aborted = true;
+		this.aborted = true;
 		try {
-			if (!this.#readonly) {
-				this.#db.exec("ROLLBACK");
+			if (!this.readonly) {
+				this.db.exec("ROLLBACK");
 			}
 		} finally {
-			this.#release();
+			this.release();
 		}
 	}
 
 	// ---- Private helpers ----
 
-	#removeFromIndexes(storeName: string, primaryKey: Uint8Array): void {
-		const indexes = this.#cache.storeIndexes.get(storeName);
+	removeFromIndexes(storeName: string, primaryKey: Uint8Array): void {
+		const indexes = this.cache.storeIndexes.get(storeName);
 		if (!indexes || indexes.length === 0) return;
 		if (indexes.length === 1) {
-			this.#db
+			this.db
 				.query(
 					"DELETE FROM _idb_index_entries WHERE index_id = ? AND primary_key = ?",
-				)
-				.run(indexes[0].id, primaryKey);
+				).run(indexes[0].id, primaryKey);
 		} else {
 			// Batch delete: single query with IN clause (cached per unique set of index IDs)
 			const ids = indexes.map((i) => i.id).join(",");
-			this.#db
+			this.db
 				.query(
 					`DELETE FROM _idb_index_entries WHERE index_id IN (${ids}) AND primary_key = ?`,
-				)
-				.run(primaryKey);
+				).run(primaryKey);
 		}
 	}
 
-	#addToAllIndexes(
+	addToAllIndexes(
 		storeName: string,
 		_storeId: number,
 		primaryKey: Uint8Array,
 		value: Uint8Array,
 	): void {
-		const indexes = this.#cache.storeIndexes.get(storeName);
+		const indexes = this.cache.storeIndexes.get(storeName);
 		if (!indexes || indexes.length === 0) return;
 		// Decode value once for all indexes
 		let decoded: unknown;
@@ -1242,11 +1224,11 @@ class SQLiteTransaction implements IDBBackendTransaction {
 			return;
 		}
 		for (const {id, meta} of indexes) {
-			this.#addToIndex(meta, id, primaryKey, decoded);
+			this.addToIndex(meta, id, primaryKey, decoded);
 		}
 	}
 
-	#addToIndex(
+	addToIndex(
 		meta: IndexMeta,
 		indexId: number,
 		primaryKey: Uint8Array,
@@ -1292,22 +1274,20 @@ class SQLiteTransaction implements IDBBackendTransaction {
 
 		for (const indexKey of indexKeys) {
 			if (meta.unique) {
-				const existing = this.#db
+				const existing = this.db
 					.query(
 						"SELECT primary_key FROM _idb_index_entries WHERE index_id = ? AND key = ?",
-					)
-					.get(indexId, indexKey);
+					).get(indexId, indexKey);
 				if (existing) {
 					throw ConstraintError(
 						`Unique constraint violated for index "${meta.name}"`,
 					);
 				}
 			}
-			this.#db
+			this.db
 				.query(
 					"INSERT OR IGNORE INTO _idb_index_entries (index_id, key, primary_key) VALUES (?, ?, ?)",
-				)
-				.run(indexId, indexKey, primaryKey);
+				).run(indexId, indexKey, primaryKey);
 		}
 	}
 }
@@ -1317,32 +1297,30 @@ class SQLiteTransaction implements IDBBackendTransaction {
 // ============================================================================
 
 class SQLiteConnection implements IDBBackendConnection {
-	#db: SQLiteDB;
-	#backend: SQLiteBackend;
-	#name: string;
-	#closed: boolean;
-	#cache: MetadataCache;
-	#cacheDirty: boolean;
+	db: SQLiteDB;
+	backend: SQLiteBackend;
+	name: string;
+	closed: boolean;
+	cache: MetadataCache;
+	cacheDirty: boolean;
 
 	constructor(db: SQLiteDB, backend: SQLiteBackend, name: string) {
-		this.#db = db;
-		this.#backend = backend;
-		this.#name = name;
-		this.#closed = false;
-		this.#cache = loadMetadataCache(db);
-		this.#cacheDirty = false;
+		this.db = db;
+		this.backend = backend;
+		this.name = name;
+		this.closed = false;
+		this.cache = loadMetadataCache(db);
+		this.cacheDirty = false;
 	}
 
 	getMetadata(): DatabaseMeta {
-		const versionRow = this.#db
-			.query("SELECT value FROM _idb_meta WHERE key = 'version'")
-			.get();
+		const versionRow = this.db
+			.query("SELECT value FROM _idb_meta WHERE key = 'version'").get();
 		const version = versionRow ? parseInt(versionRow.value, 10) : 0;
 
 		const objectStores = new Map<string, ObjectStoreMeta>();
-		const storeRows = this.#db
-			.query("SELECT name, key_path, auto_increment FROM _idb_stores")
-			.all();
+		const storeRows = this.db
+			.query("SELECT name, key_path, auto_increment FROM _idb_stores").all();
 		for (const row of storeRows) {
 			const name = decodeName(row.name);
 			objectStores.set(name, {
@@ -1353,11 +1331,10 @@ class SQLiteConnection implements IDBBackendConnection {
 		}
 
 		const indexes = new Map<string, IndexMeta[]>();
-		const indexRows = this.#db
+		const indexRows = this.db
 			.query(
 				'SELECT name, store_name, key_path, "unique", multi_entry FROM _idb_indexes',
-			)
-			.all();
+			).all();
 		for (const row of indexRows) {
 			const storeName = decodeName(row.store_name);
 			const meta: IndexMeta = {
@@ -1377,23 +1354,20 @@ class SQLiteConnection implements IDBBackendConnection {
 	}
 
 	setVersion(version: number): void {
-		this.#db
+		this.db
 			.query(
 				"INSERT OR REPLACE INTO _idb_meta (key, value) VALUES ('version', ?)",
-			)
-			.run(String(version));
+			).run(String(version));
 	}
 
 	commitVersion(): void {
-		const row = this.#db
-			.query("SELECT value FROM _idb_meta WHERE key = 'version'")
-			.get() as any;
+		const row = this.db
+			.query("SELECT value FROM _idb_meta WHERE key = 'version'").get() as any;
 		if (row) {
-			this.#db
+			this.db
 				.query(
 					"INSERT OR REPLACE INTO _idb_meta (key, value) VALUES ('committed_version', ?)",
-				)
-				.run(row.value);
+				).run(row.value);
 		}
 	}
 
@@ -1404,32 +1378,32 @@ class SQLiteConnection implements IDBBackendConnection {
 		if (mode === "versionchange") {
 			// Versionchange mutates the cache — give it a fresh copy.
 			// Mark connection cache dirty so next tx reloads.
-			this.#cacheDirty = true;
+			this.cacheDirty = true;
 			return new SQLiteTransaction(
-				this.#db,
+				this.db,
 				mode,
-				loadMetadataCache(this.#db),
-				this.#backend,
-				this.#name,
+				loadMetadataCache(this.db),
+				this.backend,
+				this.name,
 			);
 		}
-		if (this.#cacheDirty) {
-			this.#cache = loadMetadataCache(this.#db);
-			this.#cacheDirty = false;
+		if (this.cacheDirty) {
+			this.cache = loadMetadataCache(this.db);
+			this.cacheDirty = false;
 		}
 		return new SQLiteTransaction(
-			this.#db,
+			this.db,
 			mode,
-			this.#cache,
-			this.#backend,
-			this.#name,
+			this.cache,
+			this.backend,
+			this.name,
 		);
 	}
 
 	close(): void {
-		if (!this.#closed) {
-			this.#closed = true;
-			this.#backend._releaseHandle(this.#name);
+		if (!this.closed) {
+			this.closed = true;
+			this.backend._releaseHandle(this.name);
 		}
 	}
 }
@@ -1438,39 +1412,45 @@ class SQLiteConnection implements IDBBackendConnection {
 // SQLite Backend
 // ============================================================================
 
+const kBasePath = Symbol("basePath");
+const kHandles = Symbol("handles");
+const kRefcounts = Symbol("refcounts");
+
+export interface SQLiteBackend {
+	[kBasePath]: string;
+	[kHandles]: Map<string, SQLiteDB>;
+	[kRefcounts]: Map<string, number>;
+}
+
 export class SQLiteBackend implements IDBBackend {
-	#basePath: string;
-	#handles: Map<string, SQLiteDB>;
-	#refcounts: Map<string, number>;
 	static MAX_HANDLES: number;
 	readonly codec: IDBValueCodec;
+
+	constructor(basePath: string) {
+		this[kBasePath] = basePath;
+		this.codec = sqliteCodec;
+		this[kHandles] = new Map();
+		this[kRefcounts] = new Map();
+		mkdirSync(basePath, {recursive: true});
+	}
 
 	static {
 		SQLiteBackend.MAX_HANDLES = 50;
 	}
 
-	constructor(basePath: string) {
-		this.#basePath = basePath;
-		this.codec = sqliteCodec;
-		this.#handles = new Map();
-		this.#refcounts = new Map();
-		mkdirSync(basePath, {recursive: true});
-	}
-
 	async open(name: string, _version: number): Promise<IDBBackendConnection> {
 		await loadDriver();
-		const dbPath = this.#dbPath(name);
-		let db = this.#handles.get(name);
+		const dbPath = getDBPath(this, name);
+		let db = this[kHandles].get(name);
 		if (!db) {
-			this.#evictIfNeeded();
+			evictIfNeeded(this);
 			db = openDatabase(dbPath);
-			this.#initSchema(db);
-			this.#handles.set(name, db);
+			initSchema(db);
+			this[kHandles].set(name, db);
 		}
-		this.#refcounts.set(name, (this.#refcounts.get(name) ?? 0) + 1);
-		db.query(
-			"INSERT OR REPLACE INTO _idb_meta (key, value) VALUES ('name', ?)",
-		).run(encodeName(name));
+		this[kRefcounts].set(name, (this[kRefcounts].get(name) ?? 0) + 1);
+		db.query("INSERT OR REPLACE INTO _idb_meta (key, value) VALUES ('name', ?)")
+			.run(encodeName(name));
 		return new SQLiteConnection(db, this, name);
 	}
 
@@ -1480,45 +1460,32 @@ export class SQLiteBackend implements IDBBackend {
 	 * deferred commit even after the owning connection has closed.
 	 */
 	_acquireHandle(name: string): void {
-		this.#refcounts.set(name, (this.#refcounts.get(name) ?? 0) + 1);
+		this[kRefcounts].set(name, (this[kRefcounts].get(name) ?? 0) + 1);
 	}
 
 	/** @internal Called by SQLiteConnection.close() to release a handle. */
 	_releaseHandle(name: string): void {
-		const count = (this.#refcounts.get(name) ?? 1) - 1;
+		const count = (this[kRefcounts].get(name) ?? 1) - 1;
 		if (count <= 0) {
-			this.#refcounts.delete(name);
-			const db = this.#handles.get(name);
+			this[kRefcounts].delete(name);
+			const db = this[kHandles].get(name);
 			if (db) {
 				db.close();
-				this.#handles.delete(name);
+				this[kHandles].delete(name);
 			}
 		} else {
-			this.#refcounts.set(name, count);
-		}
-	}
-
-	/** Close idle handles (refcount 0) when at capacity. */
-	#evictIfNeeded(): void {
-		if (this.#handles.size < SQLiteBackend.MAX_HANDLES) return;
-		for (const [name, db] of this.#handles) {
-			if ((this.#refcounts.get(name) ?? 0) <= 0) {
-				db.close();
-				this.#handles.delete(name);
-				this.#refcounts.delete(name);
-				if (this.#handles.size < SQLiteBackend.MAX_HANDLES) return;
-			}
+			this[kRefcounts].set(name, count);
 		}
 	}
 
 	deleteDatabase(name: string): void {
 		// Close shared handle if open
-		const db = this.#handles.get(name);
+		const db = this[kHandles].get(name);
 		if (db) {
 			db.close();
-			this.#handles.delete(name);
+			this[kHandles].delete(name);
 		}
-		const dbPath = this.#dbPath(name);
+		const dbPath = getDBPath(this, name);
 		for (const suffix of ["", "-wal", "-shm", "-journal"]) {
 			try {
 				unlinkSync(dbPath + suffix);
@@ -1530,16 +1497,16 @@ export class SQLiteBackend implements IDBBackend {
 
 	databases(): Array<{name: string; version: number}> {
 		const results: Array<{name: string; version: number}> = [];
-		if (!existsSync(this.#basePath)) return results;
+		if (!existsSync(this[kBasePath])) return results;
 
-		const files = readdirSync(this.#basePath);
+		const files = readdirSync(this[kBasePath]);
 		for (const file of files) {
 			if (file.endsWith(".sqlite")) {
 				try {
-					const dbPath = join(this.#basePath, file);
+					const dbPath = join(this[kBasePath], file);
 					// Reuse cached handle if available
 					const dbName = decodeURIComponent(file.slice(0, -7));
-					const cached = this.#handles.get(dbName);
+					const cached = this[kHandles].get(dbName);
 					if (cached) {
 						const versionRow = cached
 							.query(
@@ -1592,18 +1559,18 @@ export class SQLiteBackend implements IDBBackend {
 	}
 
 	getVersion(name: string): number {
-		const cached = this.#handles.get(name);
+		const cached = this[kHandles].get(name);
 		if (cached) {
 			const row = cached
 				.query("SELECT value FROM _idb_meta WHERE key = 'committed_version'")
 				.get() as any;
 			return row ? parseInt(row.value, 10) : 0;
 		}
-		const dbPath = this.#dbPath(name);
+		const dbPath = getDBPath(this, name);
 		if (!existsSync(dbPath)) return 0;
 		const db = openDatabase(dbPath);
 		try {
-			this.#initSchema(db);
+			initSchema(db);
 			const row = db
 				.query("SELECT value FROM _idb_meta WHERE key = 'committed_version'")
 				.get() as any;
@@ -1614,50 +1581,65 @@ export class SQLiteBackend implements IDBBackend {
 	}
 
 	close(name: string): void {
-		const db = this.#handles.get(name);
+		const db = this[kHandles].get(name);
 		if (db) {
 			db.close();
-			this.#handles.delete(name);
+			this[kHandles].delete(name);
 		}
 	}
+}
 
-	#dbPath(name: string): string {
-		return join(this.#basePath, `${encodeURIComponent(name)}.sqlite`);
+/** Close idle handles (refcount 0) when at capacity. */
+function evictIfNeeded(backend: SQLiteBackend): void {
+	if (backend[kHandles].size < SQLiteBackend.MAX_HANDLES) return;
+	for (const [name, db] of backend[kHandles]) {
+		if ((backend[kRefcounts].get(name) ?? 0) <= 0) {
+			db.close();
+			backend[kHandles].delete(name);
+			backend[kRefcounts].delete(name);
+			if (backend[kHandles].size < SQLiteBackend.MAX_HANDLES) return;
+		}
 	}
+}
 
-	#initSchema(db: SQLiteDB): void {
-		db.exec(`
-			CREATE TABLE IF NOT EXISTS _idb_meta (key TEXT PRIMARY KEY, value TEXT);
-			CREATE TABLE IF NOT EXISTS _idb_stores (
-				id INTEGER PRIMARY KEY AUTOINCREMENT,
-				name TEXT NOT NULL UNIQUE,
-				key_path TEXT NOT NULL,
-				auto_increment INTEGER NOT NULL DEFAULT 0,
-				current_key REAL NOT NULL DEFAULT 0
-			);
-			CREATE TABLE IF NOT EXISTS _idb_indexes (
-				id INTEGER PRIMARY KEY AUTOINCREMENT,
-				store_id INTEGER NOT NULL,
-				name TEXT NOT NULL,
-				store_name TEXT NOT NULL,
-				key_path TEXT NOT NULL,
-				"unique" INTEGER NOT NULL DEFAULT 0,
-				multi_entry INTEGER NOT NULL DEFAULT 0,
-				UNIQUE(store_id, name)
-			);
-			CREATE TABLE IF NOT EXISTS _idb_records (
-				store_id INTEGER NOT NULL,
-				key BLOB NOT NULL,
-				value BLOB NOT NULL,
-				PRIMARY KEY (store_id, key)
-			);
-			CREATE TABLE IF NOT EXISTS _idb_index_entries (
-				index_id INTEGER NOT NULL,
-				key BLOB NOT NULL,
-				primary_key BLOB NOT NULL,
-				PRIMARY KEY (index_id, key, primary_key)
-			);
-			CREATE INDEX IF NOT EXISTS _idb_ie_pk ON _idb_index_entries (index_id, primary_key);
-		`);
-	}
+function getDBPath(backend: SQLiteBackend, name: string): string {
+	return join(backend[kBasePath], `${encodeURIComponent(name)}.sqlite`);
+}
+
+function initSchema(db: SQLiteDB): void {
+	db.exec(
+		`
+		CREATE TABLE IF NOT EXISTS _idb_meta (key TEXT PRIMARY KEY, value TEXT);
+		CREATE TABLE IF NOT EXISTS _idb_stores (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE,
+			key_path TEXT NOT NULL,
+			auto_increment INTEGER NOT NULL DEFAULT 0,
+			current_key REAL NOT NULL DEFAULT 0
+		);
+		CREATE TABLE IF NOT EXISTS _idb_indexes (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			store_id INTEGER NOT NULL,
+			name TEXT NOT NULL,
+			store_name TEXT NOT NULL,
+			key_path TEXT NOT NULL,
+			"unique" INTEGER NOT NULL DEFAULT 0,
+			multi_entry INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(store_id, name)
+		);
+		CREATE TABLE IF NOT EXISTS _idb_records (
+			store_id INTEGER NOT NULL,
+			key BLOB NOT NULL,
+			value BLOB NOT NULL,
+			PRIMARY KEY (store_id, key)
+		);
+		CREATE TABLE IF NOT EXISTS _idb_index_entries (
+			index_id INTEGER NOT NULL,
+			key BLOB NOT NULL,
+			primary_key BLOB NOT NULL,
+			PRIMARY KEY (index_id, key, primary_key)
+		);
+		CREATE INDEX IF NOT EXISTS _idb_ie_pk ON _idb_index_entries (index_id, primary_key);
+	`,
+	);
 }

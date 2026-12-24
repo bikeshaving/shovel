@@ -1,4 +1,5 @@
-import {test, expect, describe} from "bun:test";
+import {describe, expect, test} from "bun:test";
+
 import {redirect, Router} from "../src/index.js";
 import {trailingSlash} from "../src/middleware.js";
 
@@ -231,9 +232,7 @@ describe("Param names in the radix tree", () => {
 			name: undefined,
 			pattern: "/orgs/:user/profile",
 		});
-		expect(router.match("/orgs/acme/settings")?.params).toEqual({
-			org: "acme",
-		});
+		expect(router.match("/orgs/acme/settings")?.params).toEqual({org: "acme"});
 	});
 
 	test("each route keeps its param names, and match() lists every method", async () => {
@@ -258,7 +257,7 @@ describe("Param names in the radix tree", () => {
 		router.route("/repos/:owner/*").get(params);
 
 		const res = await router.handle(new Request("http://x.com/repos/me/a/b"));
-		expect(await res.json()).toEqual({owner: "me", "0": "a/b"});
+		expect(await res.json()).toEqual({owner: "me", 0: "a/b"});
 	});
 });
 
@@ -324,7 +323,7 @@ describe("Params in middleware under a prefix", () => {
 			(context as any).user = context.params.id;
 			return null;
 		});
-		router.use("/users/:id", async function* (request, context) {
+		router.use("/users/:id", async function *(request, context) {
 			seen.push(context.params.id);
 			const response: Response = yield request;
 			seen.push(context.params.id);

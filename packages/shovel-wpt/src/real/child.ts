@@ -12,11 +12,13 @@
  * Nothing in the test or the harness is rewritten.
  */
 
-import {runInThisContext} from "node:vm";
-import {readFileSync} from "node:fs";
-import {join, dirname} from "node:path";
-import {ORIGIN, isServed, readServed, serve} from "./server.js";
 import "./host.js";
+
+import {readFileSync} from "node:fs";
+import {dirname, join} from "node:path";
+import {runInThisContext} from "node:vm";
+
+import {isServed, ORIGIN, readServed, serve} from "./server.js";
 
 const [root, testPath, target, variant = ""] = process.argv.slice(2);
 const [api, backend = ""] = target.split(":");
@@ -39,14 +41,17 @@ globals.location = url;
 // would both throw. Requests for the WPT server's hosts are answered from the
 // checkout (see server.ts); the rest go to the network as usual.
 const NativeRequest = globals.Request as typeof Request;
+
 function resolve(input: unknown): unknown {
 	if (typeof input !== "string" || !URL.canParse(input, url)) return input;
 	return new URL(input, url).href;
 }
+
 globals.Request = class Request extends NativeRequest {
 	constructor(input: RequestInfo | URL, init?: RequestInit) {
 		super(resolve(input) as RequestInfo, init);
 	}
+
 	static [Symbol.hasInstance](value: unknown): boolean {
 		return Function.prototype[Symbol.hasInstance].call(NativeRequest, value);
 	}

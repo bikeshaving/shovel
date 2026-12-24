@@ -7,16 +7,15 @@ self.addEventListener("fetch", (event) => {
 	// header, decides. (This is the DoS-relevant invariant: the Durable
 	// Object is touched only when upgradeWebSocket() is actually called.)
 	if (
-		url.pathname === "/ws" &&
-		upgrade &&
-		upgrade.toLowerCase() === "websocket"
+		url.pathname === "/ws" && upgrade && upgrade.toLowerCase() === "websocket"
 	) {
 		// Decided asynchronously, as authentication would be
 		event.upgradeWebSocket(
-			Promise.resolve().then(() =>
-				url.searchParams.get("token") === "bad"
-					? new Response("Unauthorized", {status: 401})
-					: {
+			Promise.resolve()
+				.then(() =>
+					url.searchParams.get("token") === "bad"
+						? new Response("Unauthorized", {status: 401})
+						: {
 							data: {
 								name: url.searchParams.get("name") ?? "ada",
 								// Too large for the hibernation attachment
@@ -25,15 +24,13 @@ self.addEventListener("fetch", (event) => {
 									: undefined,
 							},
 						},
-			),
+				),
 		);
 		return;
 	}
 
 	event.respondWith(
-		new Response("HTTP fallback", {
-			headers: {"content-type": "text/plain"},
-		}),
+		new Response("HTTP fallback", {headers: {"content-type": "text/plain"}}),
 	);
 });
 

@@ -63,6 +63,7 @@ const DEFAULT_PORTS: Record<string, string> = {
 	wss: "443",
 	ftp: "21",
 };
+
 /**
  * Get the default port for a protocol, per URL spec
  */
@@ -129,16 +130,15 @@ function validateRegexGroupContent(regexContent: string): void {
 	for (const c of regexContent) {
 		if (c.charCodeAt(0) > 127) {
 			throw new TypeError(
-				`Invalid pattern: regex groups cannot contain non-ASCII characters`,
+				"Invalid pattern: regex groups cannot contain non-ASCII characters",
 			);
 		}
 	}
 
 	// Valid escapes: \d, \D, \w, \W, \s, \S, \b, \B, \n, \r, \t, \f, \v, \0, \cX, \xHH, \uHHHH, \\, \/, \., etc.
 	// Invalid escapes: \m, \a (not a valid escape), etc.
-	const invalidEscape = regexContent.match(
-		/\\([^dDwWsSnrtfv0cbBxu.\\[\](){}|^$*+?/=-])/,
-	);
+	const invalidEscape =
+		regexContent.match(/\\([^dDwWsSnrtfv0cbBxu.\\[\](){}|^$*+?/=-])/);
 	if (invalidEscape) {
 		throw new TypeError(
 			`Invalid pattern: invalid escape sequence '\\${invalidEscape[1]}' in regex group`,
@@ -228,7 +228,7 @@ function validateHostnamePattern(hostname: string): void {
 				// Escaped colon is forbidden in hostname (unlike pathname)
 				if (escaped === ":") {
 					throw new TypeError(
-						`Invalid hostname pattern: escaped colon is not allowed`,
+						"Invalid hostname pattern: escaped colon is not allowed",
 					);
 				}
 				// Escaped backslash is OK (\\)
@@ -250,8 +250,9 @@ function validateHostnamePattern(hostname: string): void {
 				}
 				i = closeIdx + 1;
 				// Skip modifier after }
-				if (hostname[i] === "?" || hostname[i] === "+" || hostname[i] === "*")
+				if (hostname[i] === "?" || hostname[i] === "+" || hostname[i] === "*") {
 					i++;
+				}
 				continue;
 			}
 		}
@@ -270,8 +271,9 @@ function validateHostnamePattern(hostname: string): void {
 			}
 			i = j;
 			// Skip modifier after )
-			if (hostname[i] === "?" || hostname[i] === "+" || hostname[i] === "*")
+			if (hostname[i] === "?" || hostname[i] === "+" || hostname[i] === "*") {
 				i++;
+			}
 			continue;
 		}
 
@@ -287,15 +289,16 @@ function validateHostnamePattern(hostname: string): void {
 			}
 			// Otherwise it's a literal colon which is forbidden
 			throw new TypeError(
-				`Invalid hostname pattern: unescaped colon outside of pattern syntax`,
+				"Invalid hostname pattern: unescaped colon outside of pattern syntax",
 			);
 		}
 
 		if (char === "*") {
 			i++;
 			// Skip modifier after *
-			if (hostname[i] === "?" || hostname[i] === "+" || hostname[i] === "*")
+			if (hostname[i] === "?" || hostname[i] === "+" || hostname[i] === "*") {
 				i++;
+			}
 			continue;
 		}
 
@@ -310,12 +313,12 @@ function validateHostnamePattern(hostname: string): void {
 				continue;
 			}
 			// Unmatched [ is forbidden
-			throw new TypeError(`Invalid hostname pattern: unmatched '[' character`);
+			throw new TypeError("Invalid hostname pattern: unmatched '[' character");
 		}
 
 		// Unmatched ] is also forbidden
 		if (char === "]") {
-			throw new TypeError(`Invalid hostname pattern: unmatched ']' character`);
+			throw new TypeError("Invalid hostname pattern: unmatched ']' character");
 		}
 
 		// Check for forbidden characters
@@ -377,7 +380,7 @@ function normalizeHostnamePattern(hostname: string): string {
  */
 function canonicalizePort(
 	port: string,
-	throwOnInvalid: boolean = false,
+	throwOnInvalid = false,
 ): string | undefined {
 	if (port === "") return ""; // Empty port is valid (default)
 
@@ -587,7 +590,7 @@ export interface MatchPatternResult {
 	username: {input: string; groups: Record<string, string>};
 	password: {input: string; groups: Record<string, string>};
 	hash: {input: string; groups: Record<string, string>};
-	inputs: (string | URLPatternInit)[];
+	inputs: Array<string | URLPatternInit>;
 }
 
 /**
@@ -603,9 +606,9 @@ export interface CompiledPattern {
  * Segment types for parsed patterns
  */
 export type PatternSegment =
-	| {type: "static"; value: string}
-	| {type: "param"; name: string}
-	| {type: "wildcard"};
+	{type: "static"; value: string} |
+	{type: "param"; name: string} |
+	{type: "wildcard"};
 
 /**
  * Result of parsing a simple pattern
@@ -800,10 +803,7 @@ function findSearchDelimiter(pattern: string): {index: number; offset: number} {
 
 		// Look for ? only if outside all groups
 		if (
-			char === "?" &&
-			parenDepth === 0 &&
-			bracketDepth === 0 &&
-			braceDepth === 0
+			char === "?" && parenDepth === 0 && bracketDepth === 0 && braceDepth === 0
 		) {
 			// Check what precedes the ?
 			const prev = i > 0 ? pattern[i - 1] : "";
@@ -976,8 +976,7 @@ function parseStringPattern(pattern: string): {
 	// Match: protocol + ":" + optional rest (no // after the :)
 	const nonHierarchicalMatch = pattern.match(/^([a-zA-Z][a-zA-Z0-9+\-.]*):/);
 	if (
-		nonHierarchicalMatch &&
-		!pattern.startsWith(nonHierarchicalMatch[0] + "/")
+		nonHierarchicalMatch && !pattern.startsWith(nonHierarchicalMatch[0] + "/")
 	) {
 		const protocol = nonHierarchicalMatch[1];
 		// Skip if this looks like it has :// (hierarchical)
@@ -1007,14 +1006,12 @@ function parseStringPattern(pattern: string): {
 
 			// Extract search
 			const searchDelim = findSearchDelimiter(beforeHash);
-			const search =
-				searchDelim.index === -1
-					? undefined
-					: beforeHash.slice(searchDelim.index + searchDelim.offset);
-			const pathname =
-				searchDelim.index === -1
-					? beforeHash
-					: beforeHash.slice(0, searchDelim.index);
+			const search = searchDelim.index === -1
+				? undefined
+				: beforeHash.slice(searchDelim.index + searchDelim.offset);
+			const pathname = searchDelim.index === -1
+				? beforeHash
+				: beforeHash.slice(0, searchDelim.index);
 
 			return {protocol, pathname, search, hash};
 		}
@@ -1059,8 +1056,9 @@ function parseStringPattern(pattern: string): {
 			// Find the end of hostname (first of /, ?, #)
 			let hostEnd = afterAt.length;
 			if (slashIdx !== -1 && slashIdx < hostEnd) hostEnd = slashIdx;
-			if (searchDelim.index !== -1 && searchDelim.index < hostEnd)
+			if (searchDelim.index !== -1 && searchDelim.index < hostEnd) {
 				hostEnd = searchDelim.index;
+			}
 			if (hashIdx !== -1 && hashIdx < hostEnd) hostEnd = hashIdx;
 
 			const hostPart = afterAt.slice(0, hostEnd);
@@ -1085,8 +1083,9 @@ function parseStringPattern(pattern: string): {
 			if (slashIdx !== -1) {
 				const pathStart = slashIdx;
 				let pathEnd = afterAt.length;
-				if (searchDelim.index !== -1 && searchDelim.index > slashIdx)
+				if (searchDelim.index !== -1 && searchDelim.index > slashIdx) {
 					pathEnd = Math.min(pathEnd, searchDelim.index);
+				}
 				if (hashIdx !== -1) pathEnd = Math.min(pathEnd, hashIdx);
 				pathname = afterAt.slice(pathStart, pathEnd);
 			}
@@ -1123,23 +1122,20 @@ function parseStringPattern(pattern: string): {
 
 		// Extract search
 		const searchDelim = findSearchDelimiter(beforeHash);
-		const search =
-			searchDelim.index === -1
-				? undefined
-				: beforeHash.slice(searchDelim.index + searchDelim.offset);
-		const pathname =
-			searchDelim.index === -1
-				? beforeHash
-				: beforeHash.slice(0, searchDelim.index);
+		const search = searchDelim.index === -1
+			? undefined
+			: beforeHash.slice(searchDelim.index + searchDelim.offset);
+		const pathname = searchDelim.index === -1
+			? beforeHash
+			: beforeHash.slice(0, searchDelim.index);
 
 		return {protocol, pathname, search, hash};
 	}
 
 	// Check if it's a full URL with :// (including protocol patterns like http{s}?://)
 	// Match protocols that may have pattern syntax like {s}? before ://
-	const protocolMatch = pattern.match(
-		/^([a-zA-Z][a-zA-Z0-9+\-.]*(?:\{[^}]*\}\??)?):/,
-	);
+	const protocolMatch =
+		pattern.match(/^([a-zA-Z][a-zA-Z0-9+\-.]*(?:\{[^}]*\}\??)?):/);
 	if (protocolMatch && pattern.includes("://")) {
 		// Extract hash first (after #)
 		const hashIndex = pattern.indexOf("#");
@@ -1166,12 +1162,12 @@ function parseStringPattern(pattern: string): {
 			searchOffset = 1; // Skip just &
 		}
 
-		const search =
-			queryIndex === -1
-				? undefined
-				: beforeHash.slice(queryIndex + searchOffset);
-		const urlPart =
-			queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+		const search = queryIndex === -1
+			? undefined
+			: beforeHash.slice(queryIndex + searchOffset);
+		const urlPart = queryIndex === -1
+			? beforeHash
+			: beforeHash.slice(0, queryIndex);
 
 		// Find where :// is to split protocol from rest
 		const schemeEndIdx = urlPart.indexOf("://");
@@ -1245,9 +1241,8 @@ function parseStringPattern(pattern: string): {
 				else if (char === ":" && braceDepth === 0) {
 					// Check if this colon starts a named parameter
 					const afterColon = userinfo.slice(i + 1);
-					const paramMatch = afterColon.match(
-						/^(\p{ID_Start}\p{ID_Continue}*)/u,
-					);
+					const paramMatch =
+						afterColon.match(/^(\p{ID_Start}\p{ID_Continue}*)/u);
 					if (paramMatch) {
 						// This is a named parameter, not a separator - skip it
 						i += 1 + paramMatch[1].length;
@@ -1357,12 +1352,12 @@ function parseStringPattern(pattern: string): {
 			searchOffset = 1;
 		}
 
-		const search =
-			queryIndex === -1
-				? undefined
-				: beforeHash.slice(queryIndex + searchOffset);
-		const pathname =
-			queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+		const search = queryIndex === -1
+			? undefined
+			: beforeHash.slice(queryIndex + searchOffset);
+		const pathname = queryIndex === -1
+			? beforeHash
+			: beforeHash.slice(0, queryIndex);
 
 		return {pathname, search, hash};
 	}
@@ -1392,7 +1387,7 @@ function parseStringPattern(pattern: string): {
  */
 function compileComponentPattern(
 	component: string,
-	ignoreCase: boolean = false,
+	ignoreCase = false,
 ): CompiledPattern {
 	const paramNames: string[] = [];
 	let hasWildcard = false;
@@ -1587,8 +1582,8 @@ function compileComponentPattern(
  */
 export function compilePathname(
 	pathname: string,
-	encodeChars: boolean = true,
-	ignoreCase: boolean = false,
+	encodeChars = true,
+	ignoreCase = false,
 ): CompiledPattern {
 	const paramNames: string[] = [];
 	let hasWildcard = false;
@@ -1686,7 +1681,7 @@ export function compilePathname(
 						// Followed by literal: / is required, only param is optional
 						// e.g., /foo/:bar?baz - the / before bar is required
 						// Use * instead of + to allow empty match
-						pattern += `([^/]*?)`;
+						pattern += "([^/]*?)";
 					} else {
 						pattern += `(${basePattern})?`;
 					}
@@ -1722,7 +1717,7 @@ export function compilePathname(
 				const nextChar = pathname[i + 1];
 				if (nextChar && !/^[\s/?#(){}*+]$/.test(nextChar)) {
 					throw new TypeError(
-						`Invalid pattern: invalid parameter name character after ':'`,
+						"Invalid pattern: invalid parameter name character after ':'",
 					);
 				}
 			}
@@ -1831,25 +1826,25 @@ export function compilePathname(
 			if (modifier === "?") {
 				if (hasPrecedingSlash) {
 					pattern = pattern.slice(0, -1);
-					pattern += `(?:/(.*))?`;
+					pattern += "(?:/(.*))?";
 				} else {
-					pattern += `(.*)?`;
+					pattern += "(.*)?";
 				}
 				i += 2;
 			} else if (modifier === "+") {
 				if (hasPrecedingSlash) {
 					pattern = pattern.slice(0, -1);
-					pattern += `/(.*)(?:/(.*))*`;
+					pattern += "/(.*)(?:/(.*))*";
 				} else {
-					pattern += `(.*)+`;
+					pattern += "(.*)+";
 				}
 				i += 2;
 			} else if (modifier === "*") {
 				if (hasPrecedingSlash) {
 					pattern = pattern.slice(0, -1);
-					pattern += `(?:/(.*))*`;
+					pattern += "(?:/(.*))*";
 				} else {
-					pattern += `(.*)*`;
+					pattern += "(.*)*";
 				}
 				i += 2;
 			} else {
@@ -1884,8 +1879,9 @@ export function compilePathname(
 				const code2 = char.charCodeAt(0);
 				if (code2 >= 0xd800 && code2 <= 0xdbff) {
 					// High surrogate - check for pair
-					const nextCode =
-						i + 1 < pathname.length ? pathname.charCodeAt(i + 1) : 0;
+					const nextCode = i + 1 < pathname.length
+						? pathname.charCodeAt(i + 1)
+						: 0;
 					if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
 						// Valid pair - encode together
 						pattern += encodeURIComponent(char + pathname[i + 1]);
@@ -2340,6 +2336,14 @@ function parseConstructorArgs(
 	return {init, baseURL, options: opts};
 }
 
+const kCompiled = Symbol("compiled");
+const kInit = Symbol("init");
+
+export interface URLPattern {
+	[kCompiled]: CompiledPatterns;
+	[kInit]: URLPatternInit;
+}
+
 /**
  * URLPattern - Strict WPT-compliant URL pattern matching
  *
@@ -2349,62 +2353,63 @@ function parseConstructorArgs(
  * - No & syntax support
  */
 export class URLPattern {
-	#compiled: CompiledPatterns;
-	#init: URLPatternInit;
-
-	get pathname(): string {
-		return this.#init.pathname || "*";
-	}
-	get search(): string {
-		return this.#init.search || "*";
-	}
-	get protocol(): string {
-		return this.#init.protocol || "*";
-	}
-	get hostname(): string {
-		return this.#init.hostname || "*";
-	}
-	get port(): string {
-		return this.#init.port || "*";
-	}
-	get username(): string {
-		return this.#init.username || "*";
-	}
-	get password(): string {
-		return this.#init.password || "*";
-	}
-	get hash(): string {
-		return this.#init.hash || "*";
-	}
-
 	constructor(
 		input?: string | URLPatternInit,
 		baseURLOrOptions?: string | URLPatternOptions,
 		options?: URLPatternOptions,
 	) {
-		const {
-			init,
-			baseURL,
-			options: opts,
-		} = parseConstructorArgs(input, baseURLOrOptions, options);
+		const {init, baseURL, options: opts} = parseConstructorArgs(
+			input,
+			baseURLOrOptions,
+			options,
+		);
 
 		// Strict: require baseURL for relative string patterns (not object patterns)
 		// Only strings like "/foo" are relative - object patterns like {pathname: "/foo"} are partial and valid
 		if (
-			typeof input === "string" &&
-			!init.protocol &&
-			!baseURL &&
-			!init.baseURL
+			typeof input === "string" && !init.protocol && !baseURL && !init.baseURL
 		) {
 			throw new TypeError(
 				"Invalid pattern: relative URL pattern requires a baseURL",
 			);
 		}
 
-		this.#init = init;
-		this.#compiled = compileURLPatternInit(init, baseURL, {
+		this[kInit] = init;
+		this[kCompiled] = compileURLPatternInit(init, baseURL, {
 			ignoreCase: opts.ignoreCase ?? false,
 		});
+	}
+
+	get pathname(): string {
+		return this[kInit].pathname || "*";
+	}
+
+	get search(): string {
+		return this[kInit].search || "*";
+	}
+
+	get protocol(): string {
+		return this[kInit].protocol || "*";
+	}
+
+	get hostname(): string {
+		return this[kInit].hostname || "*";
+	}
+
+	get port(): string {
+		return this[kInit].port || "*";
+	}
+
+	get username(): string {
+		return this[kInit].username || "*";
+	}
+
+	get password(): string {
+		return this[kInit].password || "*";
+	}
+
+	get hash(): string {
+		return this[kInit].hash || "*";
 	}
 
 	test(input?: string | URL | URLPatternInit, baseURL?: string): boolean {
@@ -2414,7 +2419,7 @@ export class URLPattern {
 
 		// Handle URLPatternInit object
 		if (typeof input === "object" && !(input instanceof URL)) {
-			return this.#testInit(input, baseURL);
+			return testURLPatternInit(this, input, baseURL);
 		}
 
 		// Handle string and URL inputs
@@ -2431,114 +2436,12 @@ export class URLPattern {
 		}
 
 		// Test all components
-		if (!testURLComponents(this.#compiled, url)) {
+		if (!testURLComponents(this[kCompiled], url)) {
 			return false;
 		}
 
 		// Test search with regex (order-dependent)
-		return testSearchRegex(this.#compiled, url);
-	}
-
-	#testInit(input: URLPatternInit, baseURL?: string): boolean {
-		const base = input.baseURL || baseURL;
-		let baseURLObj: URL | undefined;
-		if (base) {
-			try {
-				baseURLObj = new URL(base);
-			} catch (err) {
-				if (!(err instanceof TypeError)) throw err; // URL parse error
-			}
-		}
-
-		// Test protocol
-		const protocol =
-			input.protocol ?? baseURLObj?.protocol.replace(":", "") ?? undefined;
-		if (protocol !== undefined && !isValidProtocol(protocol)) return false;
-		if (this.#compiled.protocol) {
-			if (
-				protocol === undefined ||
-				!this.#compiled.protocol.regex.test(protocol)
-			)
-				return false;
-		}
-
-		// Test hostname
-		if (this.#compiled.hostname) {
-			let hostname = input.hostname ?? baseURLObj?.hostname;
-			if (hostname === undefined) return false;
-			hostname = toASCII(hostname);
-			if (!this.#compiled.hostname.regex.test(hostname)) return false;
-		}
-
-		// Test port
-		let port = input.port ?? baseURLObj?.port;
-		if (port !== undefined) {
-			const canonical = canonicalizePort(port);
-			if (canonical === undefined) return false;
-			port = canonical;
-			if (protocol) {
-				const defaultPort = getDefaultPort(protocol);
-				if (defaultPort && port === defaultPort) port = "";
-			}
-		}
-		if (this.#compiled.port) {
-			if (port === undefined || !this.#compiled.port.regex.test(port))
-				return false;
-		}
-
-		// Test username/password
-		if (this.#compiled.username) {
-			const username = input.username ?? baseURLObj?.username;
-			if (
-				username === undefined ||
-				!this.#compiled.username.regex.test(encodeURIComponent(username))
-			)
-				return false;
-		}
-		if (this.#compiled.password) {
-			const password = input.password ?? baseURLObj?.password;
-			if (
-				password === undefined ||
-				!this.#compiled.password.regex.test(encodeURIComponent(password))
-			)
-				return false;
-		}
-
-		// Test pathname
-		let pathname = input.pathname ?? baseURLObj?.pathname ?? "/";
-		// Resolve relative pathname against baseURL
-		if (baseURLObj && !pathname.startsWith("/")) {
-			// Manually resolve to preserve pattern syntax
-			const basePath = baseURLObj.pathname;
-			if (basePath.endsWith("/")) {
-				pathname = basePath + pathname;
-			} else {
-				pathname = basePath.slice(0, basePath.lastIndexOf("/") + 1) + pathname;
-			}
-		}
-		if (pathname.startsWith("/")) pathname = normalizePathname(pathname);
-		const shouldEncode = !protocol || isSpecialScheme(protocol);
-		if (shouldEncode) pathname = encodePathname(pathname);
-		if (!this.#compiled.pathname.regex.test(pathname)) return false;
-
-		// Test hash
-		if (this.#compiled.hash) {
-			let hash = input.hash ?? baseURLObj?.hash.replace("#", "") ?? undefined;
-			if (hash === undefined) return false;
-			if (hash.startsWith("#")) hash = hash.slice(1);
-			hash = encodeHash(hash);
-			if (!this.#compiled.hash.regex.test(hash)) return false;
-		}
-
-		// Test search with regex (order-dependent)
-		if (this.#compiled.search) {
-			let search = input.search ?? baseURLObj?.search?.replace("?", "") ?? "";
-			if (search.startsWith("?")) search = search.slice(1);
-			search = encodeSearch(search);
-			if (!this.#compiled.search.regex.test(search)) return false;
-		}
-
-		return true;
+		return testSearchRegex(this[kCompiled], url);
 	}
 
 	exec(
@@ -2549,7 +2452,7 @@ export class URLPattern {
 
 		// Handle URLPatternInit
 		if (typeof input === "object" && !(input instanceof URL)) {
-			return this.#execInit(input, baseURL);
+			return execURLPatternInit(this, input, baseURL);
 		}
 
 		// Handle URL
@@ -2565,10 +2468,10 @@ export class URLPattern {
 		const searchGroups: Record<string, string> = {};
 
 		// Extract pathname params
-		const match = this.#compiled.pathname.regex.exec(url.pathname);
+		const match = this[kCompiled].pathname.regex.exec(url.pathname);
 		if (match) {
-			for (let i = 0; i < this.#compiled.pathname.paramNames.length; i++) {
-				const name = this.#compiled.pathname.paramNames[i];
+			for (let i = 0; i < this[kCompiled].pathname.paramNames.length; i++) {
+				const name = this[kCompiled].pathname.paramNames[i];
 				const value = match[i + 1];
 				if (value !== undefined) {
 					params[name] = value;
@@ -2578,17 +2481,17 @@ export class URLPattern {
 		}
 
 		// Extract search params from regex
-		if (this.#compiled.search) {
+		if (this[kCompiled].search) {
 			const search = url.search.replace("?", "");
-			const searchMatch = this.#compiled.search.regex.exec(search);
+			const searchMatch = this[kCompiled].search.regex.exec(search);
 			if (searchMatch) {
-				for (let i = 0; i < this.#compiled.search.paramNames.length; i++) {
-					const name = this.#compiled.search.paramNames[i];
+				for (let i = 0; i < this[kCompiled].search.paramNames.length; i++) {
+					const name = this[kCompiled].search.paramNames[i];
 					const value = searchMatch[i + 1];
 					if (value !== undefined) {
 						searchGroups[name] = value;
 						// Pathname params take precedence in the unified params
-						if (!this.#compiled.pathname.paramNames.includes(name)) {
+						if (!this[kCompiled].pathname.paramNames.includes(name)) {
 							params[name] = value;
 						}
 					}
@@ -2609,77 +2512,199 @@ export class URLPattern {
 			inputs: [input],
 		};
 	}
+}
 
-	#execInit(input: URLPatternInit, baseURL?: string): MatchPatternResult {
-		const base = input.baseURL || baseURL;
-		let baseURLObj: URL | undefined;
-		if (base) {
-			try {
-				baseURLObj = new URL(base);
-			} catch (err) {
-				if (!(err instanceof TypeError)) throw err; // URL parse error
+function testURLPatternInit(
+	urlPattern: URLPattern,
+	input: URLPatternInit,
+	baseURL?: string,
+): boolean {
+	const base = input.baseURL || baseURL;
+	let baseURLObj: URL | undefined;
+	if (base) {
+		try {
+			baseURLObj = new URL(base);
+		} catch (err) {
+			if (!(err instanceof TypeError)) throw err; // URL parse error
+		}
+	}
+
+	// Test protocol
+	const protocol =
+		input.protocol ?? baseURLObj?.protocol.replace(":", "") ?? undefined;
+	if (protocol !== undefined && !isValidProtocol(protocol)) return false;
+	if (urlPattern[kCompiled].protocol) {
+		if (
+			protocol === undefined ||
+				!urlPattern[kCompiled].protocol.regex.test(protocol)
+		) {
+			return false;
+		}
+	}
+
+	// Test hostname
+	if (urlPattern[kCompiled].hostname) {
+		let hostname = input.hostname ?? baseURLObj?.hostname;
+		if (hostname === undefined) return false;
+		hostname = toASCII(hostname);
+		if (!urlPattern[kCompiled].hostname.regex.test(hostname)) return false;
+	}
+
+	// Test port
+	let port = input.port ?? baseURLObj?.port;
+	if (port !== undefined) {
+		const canonical = canonicalizePort(port);
+		if (canonical === undefined) return false;
+		port = canonical;
+		if (protocol) {
+			const defaultPort = getDefaultPort(protocol);
+			if (defaultPort && port === defaultPort) port = "";
+		}
+	}
+	if (urlPattern[kCompiled].port) {
+		if (port === undefined || !urlPattern[kCompiled].port.regex.test(port)) {
+			return false;
+		}
+	}
+
+	// Test username/password
+	if (urlPattern[kCompiled].username) {
+		const username = input.username ?? baseURLObj?.username;
+		if (
+			username === undefined ||
+				!urlPattern[kCompiled].username.regex.test(encodeURIComponent(username))
+		) {
+			return false;
+		}
+	}
+	if (urlPattern[kCompiled].password) {
+		const password = input.password ?? baseURLObj?.password;
+		if (
+			password === undefined ||
+				!urlPattern[kCompiled].password.regex.test(encodeURIComponent(password))
+		) {
+			return false;
+		}
+	}
+
+	// Test pathname
+	let pathname = input.pathname ?? baseURLObj?.pathname ?? "/";
+	// Resolve relative pathname against baseURL
+	if (baseURLObj && !pathname.startsWith("/")) {
+		// Manually resolve to preserve pattern syntax
+		const basePath = baseURLObj.pathname;
+		if (basePath.endsWith("/")) {
+			pathname = basePath + pathname;
+		} else {
+			pathname = basePath.slice(0, basePath.lastIndexOf("/") + 1) + pathname;
+		}
+	}
+	if (pathname.startsWith("/")) pathname = normalizePathname(pathname);
+	const shouldEncode = !protocol || isSpecialScheme(protocol);
+	if (shouldEncode) pathname = encodePathname(pathname);
+	if (!urlPattern[kCompiled].pathname.regex.test(pathname)) return false;
+
+	// Test hash
+	if (urlPattern[kCompiled].hash) {
+		let hash = input.hash ?? baseURLObj?.hash.replace("#", "") ?? undefined;
+		if (hash === undefined) return false;
+		if (hash.startsWith("#")) hash = hash.slice(1);
+		hash = encodeHash(hash);
+		if (!urlPattern[kCompiled].hash.regex.test(hash)) return false;
+	}
+
+	// Test search with regex (order-dependent)
+	if (urlPattern[kCompiled].search) {
+		let search = input.search ?? baseURLObj?.search.replace("?", "") ?? "";
+		if (search.startsWith("?")) search = search.slice(1);
+		search = encodeSearch(search);
+		if (!urlPattern[kCompiled].search.regex.test(search)) return false;
+	}
+
+	return true;
+}
+
+function execURLPatternInit(
+	urlPattern: URLPattern,
+	input: URLPatternInit,
+	baseURL?: string,
+): MatchPatternResult {
+	const base = input.baseURL || baseURL;
+	let baseURLObj: URL | undefined;
+	if (base) {
+		try {
+			baseURLObj = new URL(base);
+		} catch (err) {
+			if (!(err instanceof TypeError)) throw err; // URL parse error
+		}
+	}
+
+	let pathname = input.pathname ?? baseURLObj?.pathname ?? "/";
+	pathname = normalizePathname(pathname);
+
+	const params: Record<string, string> = {};
+	const pathnameGroups: Record<string, string> = {};
+	const searchGroups: Record<string, string> = {};
+
+	const match = urlPattern[kCompiled].pathname.regex.exec(pathname);
+	if (match) {
+		for (let i = 0; i < urlPattern[kCompiled].pathname.paramNames.length; i++) {
+			const name = urlPattern[kCompiled].pathname.paramNames[i];
+			const value = match[i + 1];
+			if (value !== undefined) {
+				params[name] = value;
+				pathnameGroups[name] = value;
 			}
 		}
+	}
 
-		let pathname = input.pathname ?? baseURLObj?.pathname ?? "/";
-		pathname = normalizePathname(pathname);
-
-		const params: Record<string, string> = {};
-		const pathnameGroups: Record<string, string> = {};
-		const searchGroups: Record<string, string> = {};
-
-		const match = this.#compiled.pathname.regex.exec(pathname);
-		if (match) {
-			for (let i = 0; i < this.#compiled.pathname.paramNames.length; i++) {
-				const name = this.#compiled.pathname.paramNames[i];
-				const value = match[i + 1];
+	if (urlPattern[kCompiled].search) {
+		let search = input.search ?? baseURLObj?.search.replace("?", "") ?? "";
+		if (search.startsWith("?")) search = search.slice(1);
+		const searchMatch = urlPattern[kCompiled].search.regex.exec(search);
+		if (searchMatch) {
+			for (let i = 0; i < urlPattern[kCompiled].search.paramNames.length; i++) {
+				const name = urlPattern[kCompiled].search.paramNames[i];
+				const value = searchMatch[i + 1];
 				if (value !== undefined) {
-					params[name] = value;
-					pathnameGroups[name] = value;
-				}
-			}
-		}
-
-		if (this.#compiled.search) {
-			let search = input.search ?? baseURLObj?.search?.replace("?", "") ?? "";
-			if (search.startsWith("?")) search = search.slice(1);
-			const searchMatch = this.#compiled.search.regex.exec(search);
-			if (searchMatch) {
-				for (let i = 0; i < this.#compiled.search.paramNames.length; i++) {
-					const name = this.#compiled.search.paramNames[i];
-					const value = searchMatch[i + 1];
-					if (value !== undefined) {
-						searchGroups[name] = value;
-						// Pathname params take precedence in the unified params
-						if (!this.#compiled.pathname.paramNames.includes(name)) {
-							params[name] = value;
-						}
+					searchGroups[name] = value;
+					// Pathname params take precedence in the unified params
+					if (!urlPattern[kCompiled].pathname.paramNames.includes(name)) {
+						params[name] = value;
 					}
 				}
 			}
 		}
-
-		const protocol =
-			input.protocol ?? baseURLObj?.protocol.replace(":", "") ?? "";
-		const hostname = input.hostname ?? baseURLObj?.hostname ?? "";
-		let port = input.port ?? baseURLObj?.port ?? "";
-		if (port) port = canonicalizePort(port) || "";
-		const hash = input.hash ?? baseURLObj?.hash?.replace("#", "") ?? "";
-		const search = input.search ?? baseURLObj?.search?.replace("?", "") ?? "";
-
-		return {
-			params,
-			pathname: {input: pathname, groups: pathnameGroups},
-			search: {input: search ? `?${search}` : "", groups: searchGroups},
-			protocol: {input: protocol ? `${protocol}:` : "", groups: {}},
-			hostname: {input: hostname, groups: {}},
-			port: {input: port, groups: {}},
-			username: {input: "", groups: {}},
-			password: {input: "", groups: {}},
-			hash: {input: hash ? `#${hash}` : "", groups: {}},
-			inputs: [input],
-		};
 	}
+
+	const protocol =
+		input.protocol ?? baseURLObj?.protocol.replace(":", "") ?? "";
+	const hostname = input.hostname ?? baseURLObj?.hostname ?? "";
+	let port = input.port ?? baseURLObj?.port ?? "";
+	if (port) port = canonicalizePort(port) || "";
+	const hash = input.hash ?? baseURLObj?.hash.replace("#", "") ?? "";
+	const search = input.search ?? baseURLObj?.search.replace("?", "") ?? "";
+
+	return {
+		params,
+		pathname: {input: pathname, groups: pathnameGroups},
+		search: {input: search ? `?${search}` : "", groups: searchGroups},
+		protocol: {input: protocol ? `${protocol}:` : "", groups: {}},
+		hostname: {input: hostname, groups: {}},
+		port: {input: port, groups: {}},
+		username: {input: "", groups: {}},
+		password: {input: "", groups: {}},
+		hash: {input: hash ? `#${hash}` : "", groups: {}},
+		inputs: [input],
+	};
+}
+
+const kSearchPattern = Symbol("searchPattern");
+
+export interface MatchPattern {
+	[kCompiled]: CompiledPatterns;
+	[kSearchPattern]?: string;
+	[kInit]: URLPatternInit;
 }
 
 /**
@@ -2691,50 +2716,53 @@ export class URLPattern {
  * - Order-independent search matching
  */
 export class MatchPattern {
-	#compiled: CompiledPatterns;
-	#searchPattern?: string;
-	#init: URLPatternInit;
-
-	get pathname(): string {
-		return this.#init.pathname || "*";
-	}
-	get search(): string | undefined {
-		return this.#searchPattern;
-	}
-	get protocol(): string | undefined {
-		return this.#init.protocol;
-	}
-	get hostname(): string | undefined {
-		return this.#init.hostname;
-	}
-	get port(): string | undefined {
-		return this.#init.port;
-	}
-	get username(): string | undefined {
-		return this.#init.username;
-	}
-	get password(): string | undefined {
-		return this.#init.password;
-	}
-	get hash(): string | undefined {
-		return this.#init.hash;
-	}
-
 	constructor(
 		input?: string | URLPatternInit,
 		baseURLOrOptions?: string | URLPatternOptions,
 		options?: URLPatternOptions,
 	) {
-		const {
-			init,
-			baseURL,
-			options: opts,
-		} = parseConstructorArgs(input, baseURLOrOptions, options);
-		this.#init = init;
-		this.#searchPattern = init.search;
-		this.#compiled = compileURLPatternInit(init, baseURL, {
+		const {init, baseURL, options: opts} = parseConstructorArgs(
+			input,
+			baseURLOrOptions,
+			options,
+		);
+		this[kInit] = init;
+		this[kSearchPattern] = init.search;
+		this[kCompiled] = compileURLPatternInit(init, baseURL, {
 			ignoreCase: opts.ignoreCase ?? false,
 		});
+	}
+
+	get pathname(): string {
+		return this[kInit].pathname || "*";
+	}
+
+	get search(): string | undefined {
+		return this[kSearchPattern];
+	}
+
+	get protocol(): string | undefined {
+		return this[kInit].protocol;
+	}
+
+	get hostname(): string | undefined {
+		return this[kInit].hostname;
+	}
+
+	get port(): string | undefined {
+		return this[kInit].port;
+	}
+
+	get username(): string | undefined {
+		return this[kInit].username;
+	}
+
+	get password(): string | undefined {
+		return this[kInit].password;
+	}
+
+	get hash(): string | undefined {
+		return this[kInit].hash;
 	}
 
 	test(input?: string | URL | URLPatternInit, baseURL?: string): boolean {
@@ -2744,7 +2772,7 @@ export class MatchPattern {
 
 		// Handle URLPatternInit object
 		if (typeof input === "object" && !(input instanceof URL)) {
-			return this.#testInit(input, baseURL);
+			return testMatchPatternInit(this, input, baseURL);
 		}
 
 		// Handle string and URL inputs
@@ -2761,157 +2789,22 @@ export class MatchPattern {
 		}
 
 		// Test all components except search
-		if (!testURLComponents(this.#compiled, url)) {
+		if (!testURLComponents(this[kCompiled], url)) {
 			return false;
 		}
 
 		// Test search - use regex if pattern contains URLPattern syntax (like :name)
 		// otherwise use order-independent key-value matching
-		if (this.#searchPattern && !this.#searchPattern.includes("=")) {
+		if (this[kSearchPattern] && !this[kSearchPattern].includes("=")) {
 			// Pattern-style search (like :café or *) - use regex matching
-			return testSearchRegex(this.#compiled, url);
+			return testSearchRegex(this[kCompiled], url);
 		}
 		// Key-value style search - use order-independent matching
 		// Use raw search string (without ?) to preserve percent-encoding
 		const rawSearch = url.search.startsWith("?")
 			? url.search.slice(1)
 			: url.search;
-		return testSearchParams(this.#searchPattern, rawSearch);
-	}
-
-	#testInit(input: URLPatternInit, baseURL?: string): boolean {
-		const base = input.baseURL || baseURL;
-		let baseURLObj: URL | undefined;
-		if (base) {
-			try {
-				baseURLObj = new URL(base);
-			} catch (err) {
-				if (!(err instanceof TypeError)) throw err; // URL parse error
-			}
-		}
-
-		// Test protocol
-		const protocol =
-			input.protocol ?? baseURLObj?.protocol.replace(":", "") ?? undefined;
-		if (protocol !== undefined && !isValidProtocol(protocol)) return false;
-		if (this.#compiled.protocol) {
-			if (
-				protocol === undefined ||
-				!this.#compiled.protocol.regex.test(protocol)
-			)
-				return false;
-		}
-
-		// Test hostname
-		if (this.#compiled.hostname) {
-			let hostname = input.hostname ?? baseURLObj?.hostname;
-			if (hostname === undefined) return false;
-			hostname = toASCII(hostname);
-			if (!this.#compiled.hostname.regex.test(hostname)) return false;
-		}
-
-		// Test port
-		let port = input.port ?? baseURLObj?.port;
-		if (port !== undefined) {
-			const canonical = canonicalizePort(port);
-			if (canonical === undefined) return false;
-			port = canonical;
-			if (protocol) {
-				const defaultPort = getDefaultPort(protocol);
-				if (defaultPort && port === defaultPort) port = "";
-			}
-		}
-		if (this.#compiled.port) {
-			if (port === undefined || !this.#compiled.port.regex.test(port))
-				return false;
-		}
-
-		// Test username/password
-		if (this.#compiled.username) {
-			const username = input.username ?? baseURLObj?.username;
-			if (
-				username === undefined ||
-				!this.#compiled.username.regex.test(encodeURIComponent(username))
-			)
-				return false;
-		}
-		if (this.#compiled.password) {
-			const password = input.password ?? baseURLObj?.password;
-			if (
-				password === undefined ||
-				!this.#compiled.password.regex.test(encodeURIComponent(password))
-			)
-				return false;
-		}
-
-		// Test pathname
-		let pathname = input.pathname ?? baseURLObj?.pathname ?? "/";
-		// Resolve relative pathname against baseURL
-		if (baseURLObj && !pathname.startsWith("/")) {
-			try {
-				const resolved = new URL(pathname, baseURLObj.href);
-				pathname = resolved.pathname;
-			} catch (err) {
-				if (!(err instanceof TypeError)) throw err; // URL parse error
-				const basePath = baseURLObj.pathname;
-				if (basePath.endsWith("/")) {
-					pathname = basePath + pathname;
-				} else {
-					pathname =
-						basePath.slice(0, basePath.lastIndexOf("/") + 1) + pathname;
-				}
-			}
-		}
-		if (pathname.startsWith("/")) pathname = normalizePathname(pathname);
-		const shouldEncode = !protocol || isSpecialScheme(protocol);
-		if (shouldEncode) pathname = encodePathname(pathname);
-		if (!this.#compiled.pathname.regex.test(pathname)) return false;
-
-		// Test hash
-		if (this.#compiled.hash) {
-			let hash = input.hash ?? baseURLObj?.hash.replace("#", "") ?? undefined;
-			if (hash === undefined) return false;
-			if (hash.startsWith("#")) hash = hash.slice(1);
-			hash = encodeHash(hash);
-			if (!this.#compiled.hash.regex.test(hash)) return false;
-		}
-
-		// Test search - use regex if pattern contains URLPattern syntax (like :name)
-		// otherwise use order-independent key-value matching
-		if (this.#searchPattern) {
-			let search = input.search ?? baseURLObj?.search?.replace("?", "") ?? "";
-			if (search.startsWith("?")) search = search.slice(1);
-			// Normalize search to canonical percent-encoding (uppercase hex)
-			search = encodeSearch(search);
-
-			if (!this.#searchPattern.includes("=")) {
-				// Pattern-style search (like :café or *) - use regex matching
-				if (this.#compiled.search) {
-					return this.#compiled.search.regex.test(search);
-				}
-				return true;
-			}
-			// Key-value style search - use order-independent matching
-			return testSearchParams(this.#searchPattern, search);
-		}
-
-		return true;
-	}
-
-	/**
-	 * Copy search params into the unified params, skipping any name declared in
-	 * the pathname pattern so that e.g. "?id=2" can't spoof "/users/:id"
-	 */
-	#mergeSearchParams(
-		params: Record<string, string>,
-		searchGroups: Record<string, string>,
-	): void {
-		const pathnameNames = this.#compiled.pathname.paramNames;
-		for (const key in searchGroups) {
-			if (!pathnameNames.includes(key)) {
-				params[key] = searchGroups[key];
-			}
-		}
+		return testSearchParams(this[kSearchPattern], rawSearch);
 	}
 
 	exec(
@@ -2922,7 +2815,7 @@ export class MatchPattern {
 
 		// Handle URLPatternInit
 		if (typeof input === "object" && !(input instanceof URL)) {
-			return this.#execInit(input, baseURL);
+			return execMatchPatternInit(this, input, baseURL);
 		}
 
 		// Handle URL
@@ -2938,10 +2831,10 @@ export class MatchPattern {
 		const searchGroups: Record<string, string> = {};
 
 		// Extract pathname params
-		const match = this.#compiled.pathname.regex.exec(url.pathname);
+		const match = this[kCompiled].pathname.regex.exec(url.pathname);
 		if (match) {
-			for (let i = 0; i < this.#compiled.pathname.paramNames.length; i++) {
-				const name = this.#compiled.pathname.paramNames[i];
+			for (let i = 0; i < this[kCompiled].pathname.paramNames.length; i++) {
+				const name = this[kCompiled].pathname.paramNames[i];
 				const value = match[i + 1];
 				if (value !== undefined) {
 					params[name] = value;
@@ -2951,9 +2844,9 @@ export class MatchPattern {
 		}
 
 		// Extract search params
-		if (this.#searchPattern) {
+		if (this[kSearchPattern]) {
 			const extracted = extractSearchParams(
-				this.#searchPattern,
+				this[kSearchPattern],
 				url.searchParams,
 			);
 			Object.assign(searchGroups, extracted);
@@ -2962,7 +2855,7 @@ export class MatchPattern {
 				searchGroups[key] = value;
 			}
 		}
-		this.#mergeSearchParams(params, searchGroups);
+		mergeSearchParams(this, params, searchGroups);
 
 		return {
 			params,
@@ -2977,66 +2870,219 @@ export class MatchPattern {
 			inputs: [input],
 		};
 	}
+}
 
-	#execInit(input: URLPatternInit, baseURL?: string): MatchPatternResult {
-		const base = input.baseURL || baseURL;
-		let baseURLObj: URL | undefined;
-		if (base) {
-			try {
-				baseURLObj = new URL(base);
-			} catch (err) {
-				if (!(err instanceof TypeError)) throw err; // URL parse error
-			}
+/**
+ * Copy search params into the unified params, skipping any name declared in
+ * the pathname pattern so that e.g. "?id=2" can't spoof "/users/:id"
+ */
+function mergeSearchParams(
+	matchPattern: MatchPattern,
+	params: Record<string, string>,
+	searchGroups: Record<string, string>,
+): void {
+	const pathnameNames = matchPattern[kCompiled].pathname.paramNames;
+	for (const key in searchGroups) {
+		if (!pathnameNames.includes(key)) {
+			params[key] = searchGroups[key];
 		}
-
-		let pathname = input.pathname ?? baseURLObj?.pathname ?? "/";
-		pathname = normalizePathname(pathname);
-
-		const params: Record<string, string> = {};
-		const pathnameGroups: Record<string, string> = {};
-		const searchGroups: Record<string, string> = {};
-
-		const match = this.#compiled.pathname.regex.exec(pathname);
-		if (match) {
-			for (let i = 0; i < this.#compiled.pathname.paramNames.length; i++) {
-				const name = this.#compiled.pathname.paramNames[i];
-				const value = match[i + 1];
-				if (value !== undefined) {
-					params[name] = value;
-					pathnameGroups[name] = value;
-				}
-			}
-		}
-
-		if (this.#searchPattern) {
-			const search = input.search ?? baseURLObj?.search?.replace("?", "") ?? "";
-			const extracted = extractSearchParams(
-				this.#searchPattern,
-				new URLSearchParams(search),
-			);
-			Object.assign(searchGroups, extracted);
-			this.#mergeSearchParams(params, searchGroups);
-		}
-
-		const protocol =
-			input.protocol ?? baseURLObj?.protocol.replace(":", "") ?? "";
-		const hostname = input.hostname ?? baseURLObj?.hostname ?? "";
-		let port = input.port ?? baseURLObj?.port ?? "";
-		if (port) port = canonicalizePort(port) || "";
-		const hash = input.hash ?? baseURLObj?.hash?.replace("#", "") ?? "";
-		const search = input.search ?? baseURLObj?.search?.replace("?", "") ?? "";
-
-		return {
-			params,
-			pathname: {input: pathname, groups: pathnameGroups},
-			search: {input: search ? `?${search}` : "", groups: searchGroups},
-			protocol: {input: protocol ? `${protocol}:` : "", groups: {}},
-			hostname: {input: hostname, groups: {}},
-			port: {input: port, groups: {}},
-			username: {input: "", groups: {}},
-			password: {input: "", groups: {}},
-			hash: {input: hash ? `#${hash}` : "", groups: {}},
-			inputs: [input],
-		};
 	}
+}
+
+function testMatchPatternInit(
+	matchPattern: MatchPattern,
+	input: URLPatternInit,
+	baseURL?: string,
+): boolean {
+	const base = input.baseURL || baseURL;
+	let baseURLObj: URL | undefined;
+	if (base) {
+		try {
+			baseURLObj = new URL(base);
+		} catch (err) {
+			if (!(err instanceof TypeError)) throw err; // URL parse error
+		}
+	}
+
+	// Test protocol
+	const protocol =
+		input.protocol ?? baseURLObj?.protocol.replace(":", "") ?? undefined;
+	if (protocol !== undefined && !isValidProtocol(protocol)) return false;
+	if (matchPattern[kCompiled].protocol) {
+		if (
+			protocol === undefined ||
+				!matchPattern[kCompiled].protocol.regex.test(protocol)
+		) {
+			return false;
+		}
+	}
+
+	// Test hostname
+	if (matchPattern[kCompiled].hostname) {
+		let hostname = input.hostname ?? baseURLObj?.hostname;
+		if (hostname === undefined) return false;
+		hostname = toASCII(hostname);
+		if (!matchPattern[kCompiled].hostname.regex.test(hostname)) return false;
+	}
+
+	// Test port
+	let port = input.port ?? baseURLObj?.port;
+	if (port !== undefined) {
+		const canonical = canonicalizePort(port);
+		if (canonical === undefined) return false;
+		port = canonical;
+		if (protocol) {
+			const defaultPort = getDefaultPort(protocol);
+			if (defaultPort && port === defaultPort) port = "";
+		}
+	}
+	if (matchPattern[kCompiled].port) {
+		if (port === undefined || !matchPattern[kCompiled].port.regex.test(port)) {
+			return false;
+		}
+	}
+
+	// Test username/password
+	if (matchPattern[kCompiled].username) {
+		const username = input.username ?? baseURLObj?.username;
+		if (
+			username === undefined ||
+				!matchPattern[kCompiled].username.regex.test(
+					encodeURIComponent(username),
+				)
+		) {
+			return false;
+		}
+	}
+	if (matchPattern[kCompiled].password) {
+		const password = input.password ?? baseURLObj?.password;
+		if (
+			password === undefined ||
+				!matchPattern[kCompiled].password.regex.test(
+					encodeURIComponent(password),
+				)
+		) {
+			return false;
+		}
+	}
+
+	// Test pathname
+	let pathname = input.pathname ?? baseURLObj?.pathname ?? "/";
+	// Resolve relative pathname against baseURL
+	if (baseURLObj && !pathname.startsWith("/")) {
+		try {
+			const resolved = new URL(pathname, baseURLObj.href);
+			pathname = resolved.pathname;
+		} catch (err) {
+			if (!(err instanceof TypeError)) throw err; // URL parse error
+			const basePath = baseURLObj.pathname;
+			if (basePath.endsWith("/")) {
+				pathname = basePath + pathname;
+			} else {
+				pathname = basePath.slice(0, basePath.lastIndexOf("/") + 1) + pathname;
+			}
+		}
+	}
+	if (pathname.startsWith("/")) pathname = normalizePathname(pathname);
+	const shouldEncode = !protocol || isSpecialScheme(protocol);
+	if (shouldEncode) pathname = encodePathname(pathname);
+	if (!matchPattern[kCompiled].pathname.regex.test(pathname)) return false;
+
+	// Test hash
+	if (matchPattern[kCompiled].hash) {
+		let hash = input.hash ?? baseURLObj?.hash.replace("#", "") ?? undefined;
+		if (hash === undefined) return false;
+		if (hash.startsWith("#")) hash = hash.slice(1);
+		hash = encodeHash(hash);
+		if (!matchPattern[kCompiled].hash.regex.test(hash)) return false;
+	}
+
+	// Test search - use regex if pattern contains URLPattern syntax (like :name)
+	// otherwise use order-independent key-value matching
+	if (matchPattern[kSearchPattern]) {
+		let search = input.search ?? baseURLObj?.search.replace("?", "") ?? "";
+		if (search.startsWith("?")) search = search.slice(1);
+		// Normalize search to canonical percent-encoding (uppercase hex)
+		search = encodeSearch(search);
+
+		if (!matchPattern[kSearchPattern].includes("=")) {
+			// Pattern-style search (like :café or *) - use regex matching
+			if (matchPattern[kCompiled].search) {
+				return matchPattern[kCompiled].search.regex.test(search);
+			}
+			return true;
+		}
+		// Key-value style search - use order-independent matching
+		return testSearchParams(matchPattern[kSearchPattern], search);
+	}
+
+	return true;
+}
+
+function execMatchPatternInit(
+	matchPattern: MatchPattern,
+	input: URLPatternInit,
+	baseURL?: string,
+): MatchPatternResult {
+	const base = input.baseURL || baseURL;
+	let baseURLObj: URL | undefined;
+	if (base) {
+		try {
+			baseURLObj = new URL(base);
+		} catch (err) {
+			if (!(err instanceof TypeError)) throw err; // URL parse error
+		}
+	}
+
+	let pathname = input.pathname ?? baseURLObj?.pathname ?? "/";
+	pathname = normalizePathname(pathname);
+
+	const params: Record<string, string> = {};
+	const pathnameGroups: Record<string, string> = {};
+	const searchGroups: Record<string, string> = {};
+
+	const match = matchPattern[kCompiled].pathname.regex.exec(pathname);
+	if (match) {
+		for (
+			let i = 0; i < matchPattern[kCompiled].pathname.paramNames.length; i++
+		) {
+			const name = matchPattern[kCompiled].pathname.paramNames[i];
+			const value = match[i + 1];
+			if (value !== undefined) {
+				params[name] = value;
+				pathnameGroups[name] = value;
+			}
+		}
+	}
+
+	if (matchPattern[kSearchPattern]) {
+		const search = input.search ?? baseURLObj?.search.replace("?", "") ?? "";
+		const extracted = extractSearchParams(
+			matchPattern[kSearchPattern],
+			new URLSearchParams(search),
+		);
+		Object.assign(searchGroups, extracted);
+		mergeSearchParams(matchPattern, params, searchGroups);
+	}
+
+	const protocol =
+		input.protocol ?? baseURLObj?.protocol.replace(":", "") ?? "";
+	const hostname = input.hostname ?? baseURLObj?.hostname ?? "";
+	let port = input.port ?? baseURLObj?.port ?? "";
+	if (port) port = canonicalizePort(port) || "";
+	const hash = input.hash ?? baseURLObj?.hash.replace("#", "") ?? "";
+	const search = input.search ?? baseURLObj?.search.replace("?", "") ?? "";
+
+	return {
+		params,
+		pathname: {input: pathname, groups: pathnameGroups},
+		search: {input: search ? `?${search}` : "", groups: searchGroups},
+		protocol: {input: protocol ? `${protocol}:` : "", groups: {}},
+		hostname: {input: hostname, groups: {}},
+		port: {input: port, groups: {}},
+		username: {input: "", groups: {}},
+		password: {input: "", groups: {}},
+		hash: {input: hash ? `#${hash}` : "", groups: {}},
+		inputs: [input],
+	};
 }

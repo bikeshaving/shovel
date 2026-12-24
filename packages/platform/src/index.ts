@@ -1,5 +1,9 @@
+/* eslint-disable @typescript-eslint/triple-slash-reference -- ambient declarations, not modules */
 /// <reference path="./globals.d.ts" />
 /// <reference path="./shovel-config.d.ts" />
+/* eslint-enable @typescript-eslint/triple-slash-reference */
+/* eslint-disable acrocase/acrocase -- requestID and connectionID are message fields shared with @b9g/cache and the platform adapters */
+
 /**
  * @b9g/platform - Platform interface for ServiceWorker entrypoint loading
  *
@@ -12,6 +16,7 @@
  */
 
 import {getLogger} from "@logtape/logtape";
+
 import {CustomLoggerStorage, type LoggerStorage} from "./runtime.js";
 
 // Re-export config validation utilities
@@ -33,8 +38,10 @@ const logger = getLogger(["shovel", "platform"]);
 export interface ServerOptions {
 	/** Port to listen on */
 	port?: number;
+
 	/** Host to bind to */
 	host?: string;
+
 	/** Enable SO_REUSEPORT for multi-worker deployments (Bun only) */
 	reusePort?: boolean;
 }
@@ -53,12 +60,16 @@ export type Handler = (
 export interface Server {
 	/** Start listening for requests */
 	listen(): Promise<void>;
+
 	/** Stop the server */
 	close(): Promise<void>;
+
 	/** Get server address information */
 	address(): {port: number; host: string};
+
 	/** Get server URL */
 	readonly url: string;
+
 	/** Whether server is ready to accept requests */
 	readonly ready: boolean;
 }
@@ -69,8 +80,10 @@ export interface Server {
 export interface ServiceWorkerOptions {
 	/** Additional context to provide */
 	context?: any;
+
 	/** Number of worker threads (Node/Bun only) */
 	workerCount?: number;
+
 	/** Enable hot reload (dev mode) - forces worker mode for reliable reloading */
 	hotReload?: boolean;
 }
@@ -83,12 +96,16 @@ export interface ServiceWorkerInstance {
 	runtime: any; // WorkerPool or ServiceWorkerRegistration
 	/** Handle HTTP request */
 	handleRequest(request: Request): Promise<Response>;
+
 	/** Install the ServiceWorker */
 	install(): Promise<void>;
+
 	/** Activate the ServiceWorker */
 	activate(): Promise<void>;
+
 	/** Check if ready to handle requests */
 	readonly ready: boolean;
+
 	/** Dispose of resources */
 	dispose(): Promise<void>;
 }
@@ -112,10 +129,13 @@ export type ProductionEntryPoints = EntryPoints;
 export interface PlatformESBuildConfig {
 	/** Target platform: "node" or "browser" */
 	platform?: "node" | "browser" | "neutral";
+
 	/** Export conditions for package.json resolution */
 	conditions?: string[];
+
 	/** External modules to exclude from bundle */
 	external?: string[];
+
 	/** Compile-time defines */
 	define?: Record<string, string>;
 }
@@ -127,8 +147,10 @@ export interface PlatformESBuildConfig {
 export interface ResourceDefault {
 	/** Module path to import (e.g., "@b9g/cache/memory") */
 	module: string;
+
 	/** Named export to use (defaults to "default") */
 	export?: string;
+
 	/** Additional options (e.g., path for directories) */
 	[key: string]: unknown;
 }
@@ -141,8 +163,10 @@ export interface ResourceDefault {
 export interface PlatformDefaults {
 	/** Default directory configurations (server, public, tmp, etc.) */
 	directories?: Record<string, ResourceDefault>;
+
 	/** Default cache configuration (e.g., memory cache) */
 	caches?: Record<string, ResourceDefault>;
+
 	/** Default IndexedDB configuration */
 	indexedDB?: ResourceDefault;
 }
@@ -153,8 +177,10 @@ export interface PlatformDefaults {
 export interface ShovelServiceWorkerContainer extends ServiceWorkerContainer {
 	/** Internal: Get the worker pool for request handling */
 	readonly pool?: {handleRequest(request: Request): Promise<Response>};
+
 	/** Internal: Terminate all workers */
 	terminate(): Promise<void>;
+
 	/** Internal: Reload workers (for hot reload) */
 	reloadWorkers(entrypoint: string): Promise<void>;
 }
@@ -237,11 +263,9 @@ export function detectDevelopmentPlatform(): string {
  * 3. Deployment platform detection (production environments)
  * 4. Development platform detection (local runtime)
  */
-export function resolvePlatform(options: {
-	platform?: string;
-	target?: string;
-	config?: {platform?: string};
-}): string {
+export function resolvePlatform(
+	options: {platform?: string; target?: string; config?: {platform?: string}},
+): string {
 	// Explicit CLI platform takes precedence
 	if (options.platform) {
 		return options.platform;
@@ -300,10 +324,13 @@ export function mergeConfigWithDefaults(
 export interface WorkerPoolOptions {
 	/** Number of workers in the pool (default: 1) */
 	workerCount?: number;
+
 	/** Request timeout in milliseconds (default: 30000) */
 	requestTimeout?: number;
+
 	/** Working directory for file resolution */
 	cwd?: string;
+
 	/** Custom worker factory (if not provided, uses createWebWorker) */
 	createWorker?: (entrypoint: string) => Worker | Promise<Worker>;
 }
@@ -329,7 +356,7 @@ interface WorkerResponse extends WorkerMessage {
 	response: {
 		status: number;
 		statusText: string;
-		headers: [string, string][]; // Entries, so repeated Set-Cookie survives
+		headers: Array<[string, string]>; // Entries, so repeated Set-Cookie survives
 		body: ArrayBuffer; // Zero-copy transfer from worker
 	};
 	requestID: number;
@@ -351,6 +378,7 @@ interface WorkerUpgradeMessage extends WorkerMessage {
 	type: "ws:upgrade";
 	requestID: number;
 	connectionID: string;
+
 	/** Set-Cookie values from the worker's event.cookieStore. */
 	setCookieHeaders?: string[];
 }
@@ -377,6 +405,7 @@ interface WorkerWSCloseMessage extends WorkerMessage {
 export interface WebSocketPoolHandlers {
 	/** Send `data` on the real socket for `connectionID`. */
 	sendFrame: (connectionID: string, data: string | ArrayBuffer) => void;
+
 	/** Close the real socket for `connectionID`. */
 	closeConnection: (
 		connectionID: string,
@@ -395,6 +424,7 @@ export interface WebSocketPoolHandlers {
 export interface WebSocketUpgradeResult {
 	upgrade: true;
 	connectionID: string;
+
 	/**
 	 * Set-Cookie header values the user fetch handler added via
 	 * `event.cookieStore` during the upgrade. Adapters apply these onto the
@@ -435,7 +465,8 @@ async function createWebWorker(workerScript: string): Promise<Worker> {
 				},
 			);
 
-			throw new Error(`❌ Web Worker not available on Node.js
+			throw new Error(
+				`❌ Web Worker not available on Node.js
 
 🔗 Node.js doesn't implement the Web Worker standard yet.
    CANONICAL ISSUE: https://github.com/nodejs/node/issues/43583
@@ -447,24 +478,71 @@ async function createWebWorker(workerScript: string): Promise<Worker> {
 
    This installs our minimal, reliable Web Worker shim for Node.js.
 
-📚 Learn more: https://developer.mozilla.org/en-US/docs/Web/API/Worker`);
+📚 Learn more: https://developer.mozilla.org/en-US/docs/Web/API/Worker`,
+			);
 		}
 	}
 
 	// For other runtimes, fail with generic message
-	const runtime =
-		typeof Bun !== "undefined"
-			? "Bun"
-			: typeof Deno !== "undefined"
-				? "Deno"
-				: "Unknown";
+	const runtime = typeof Bun !== "undefined"
+		? "Bun"
+		: typeof Deno !== "undefined" ? "Deno" : "Unknown";
 
-	throw new Error(`❌ Web Worker not available on ${runtime}
+	throw new Error(
+		`❌ Web Worker not available on ${runtime}
 
 This runtime should support Web Workers but the API is not available.
 Please check your runtime version and configuration.
 
-📚 Web Worker standard: https://developer.mozilla.org/en-US/docs/Web/API/Worker`);
+📚 Web Worker standard: https://developer.mozilla.org/en-US/docs/Web/API/Worker`,
+	);
+}
+
+const kWorkers = Symbol("workers");
+const kCurrentWorker = Symbol("currentWorker");
+const kRequestId = Symbol("requestId");
+const kPendingRequests = Symbol("pendingRequests");
+const kPendingWorkerReady = Symbol("pendingWorkerReady");
+const kWsConnectionOwners = Symbol("wsConnectionOwners");
+const kWsHandlers = Symbol("wsHandlers");
+const kOptions = Symbol("options");
+const kAppEntrypoint = Symbol("appEntrypoint");
+const kCacheStorage = Symbol("cacheStorage");
+const kWorkerAvailableWaiters = Symbol("workerAvailableWaiters");
+
+export interface ServiceWorkerPool {
+	[kWorkers]: Worker[];
+	[kCurrentWorker]: number;
+	[kRequestId]: number;
+	[kPendingRequests]: Map<
+		number,
+		{
+			resolve: (result: Response | WebSocketUpgradeResult) => void;
+			reject: (error: Error) => void;
+			timeoutId?: ReturnType<typeof setTimeout>;
+		}
+	>;
+	[kPendingWorkerReady]: Map<
+		Worker,
+		{resolve: () => void; reject: (e: Error) => void}
+	>;
+
+	/** connectionID → worker that owns the runtime Connection object. */
+	[kWsConnectionOwners]: Map<string, Worker>;
+	[kWsHandlers]: WebSocketPoolHandlers | null;
+	[kOptions]: Required<Omit<WorkerPoolOptions, "cwd" | "createWorker">> &
+		{
+			cwd?: string;
+			createWorker?: (entrypoint: string) => Worker | Promise<Worker>;
+		};
+	[kAppEntrypoint]: string;
+	[kCacheStorage]?: CacheStorage &
+		{handleMessage?: (worker: Worker, message: any) => Promise<void>};
+	// Waiters for when workers become available (used during reload)
+	[kWorkerAvailableWaiters]: Array<{
+		resolve: () => void;
+		reject: (error: Error) => void;
+	}>;
 }
 
 /**
@@ -480,117 +558,42 @@ Please check your runtime version and configuration.
  * with the new bundle path.
  */
 export class ServiceWorkerPool {
-	#workers: Worker[];
-	#currentWorker: number;
-	#requestID: number;
-	#pendingRequests: Map<
-		number,
-		{
-			resolve: (result: Response | WebSocketUpgradeResult) => void;
-			reject: (error: Error) => void;
-			timeoutId?: ReturnType<typeof setTimeout>;
-		}
-	>;
-	#pendingWorkerReady: Map<
-		Worker,
-		{resolve: () => void; reject: (e: Error) => void}
-	>;
-	/** connectionID → worker that owns the runtime Connection object. */
-	#wsConnectionOwners: Map<string, Worker>;
-	#wsHandlers: WebSocketPoolHandlers | null;
-	#options: Required<Omit<WorkerPoolOptions, "cwd" | "createWorker">> & {
-		cwd?: string;
-		createWorker?: (entrypoint: string) => Worker | Promise<Worker>;
-	};
-	#appEntrypoint: string;
-	#cacheStorage?: CacheStorage & {
-		handleMessage?: (worker: Worker, message: any) => Promise<void>;
-	};
-	// Waiters for when workers become available (used during reload)
-	#workerAvailableWaiters: Array<{
-		resolve: () => void;
-		reject: (error: Error) => void;
-	}>;
-
 	constructor(
+		// eslint-disable-next-line @typescript-eslint/default-param-last -- public constructor signature; positional args relied on by platform-node, platform-bun, and tests
 		options: WorkerPoolOptions = {},
 		appEntrypoint: string,
 		cacheStorage?: CacheStorage,
 	) {
-		this.#workers = [];
-		this.#currentWorker = 0;
-		this.#requestID = 0;
-		this.#pendingRequests = new Map();
-		this.#pendingWorkerReady = new Map();
-		this.#workerAvailableWaiters = [];
-		this.#appEntrypoint = appEntrypoint;
-		this.#cacheStorage = cacheStorage;
-		this.#wsConnectionOwners = new Map();
-		this.#wsHandlers = null;
-		this.#options = {
-			workerCount: 1,
-			requestTimeout: 30000,
-			...options,
-		};
+		this[kWorkers] = [];
+		this[kCurrentWorker] = 0;
+		this[kRequestId] = 0;
+		this[kPendingRequests] = new Map();
+		this[kPendingWorkerReady] = new Map();
+		this[kWorkerAvailableWaiters] = [];
+		this[kAppEntrypoint] = appEntrypoint;
+		this[kCacheStorage] = cacheStorage;
+		this[kWsConnectionOwners] = new Map();
+		this[kWsHandlers] = null;
+		this[kOptions] = {workerCount: 1, requestTimeout: 30000, ...options};
+	}
+
+	/**
+	 * Get the number of active workers
+	 */
+	get workerCount(): number {
+		return this[kWorkers].length;
+	}
+
+	/**
+	 * Check if the pool is ready to handle requests
+	 */
+	get ready(): boolean {
+		return this[kWorkers].length > 0;
 	}
 
 	/** Register platform-level callbacks for inbound frame/close delivery. */
 	setWebSocketHandlers(handlers: WebSocketPoolHandlers): void {
-		this.#wsHandlers = handlers;
-	}
-
-	/**
-	 * Wait (bounded) for the platform's close events to round-trip through
-	 * sendWebSocketClose after #closePooledWebSockets. Without this, worker
-	 * termination races the close events: the owner map still points at
-	 * soon-to-be-dead workers, so websocketclose handlers never run in them.
-	 * Whatever remains after the deadline is swept so no entry outlives its
-	 * worker.
-	 */
-	async #drainClosedWebSockets(timeout = 1000): Promise<void> {
-		// Without platform handlers there is no adapter to deliver close
-		// events back — polling would burn the full timeout on every
-		// reload/terminate. (Owner entries can exist without handlers: a
-		// worker's ws:upgrade records ownership regardless.) Sweep directly.
-		if (!this.#wsHandlers) {
-			this.#wsConnectionOwners.clear();
-			return;
-		}
-		const deadline = Date.now() + timeout;
-		while (this.#wsConnectionOwners.size > 0 && Date.now() < deadline) {
-			await new Promise((resolve) => setTimeout(resolve, 20));
-		}
-		if (this.#wsConnectionOwners.size > 0) {
-			logger.warn("Sweeping {count} WebSocket owner entries at shutdown", {
-				count: this.#wsConnectionOwners.size,
-			});
-			this.#wsConnectionOwners.clear();
-		}
-	}
-
-	/**
-	 * Close every pool-owned WebSocket connection; #drainClosedWebSockets
-	 * clears the bookkeeping. Called before reload / terminate so clients see
-	 * a proper close frame instead of a socket wired to a worker that no
-	 * longer exists.
-	 */
-	#closePooledWebSockets(code: number, reason: string): void {
-		if (!this.#wsHandlers || this.#wsConnectionOwners.size === 0) return;
-		// Ask the platform to close each pool-owned socket. The owner-map
-		// entries stay in place — the platform delivers the actual close back
-		// asynchronously through `sendWebSocketClose`, which is what removes
-		// the entry and forwards `websocketclose` to the owning worker.
-		// Pre-clearing here would drop those events.
-		for (const id of [...this.#wsConnectionOwners.keys()]) {
-			try {
-				this.#wsHandlers.closeConnection(id, code, reason);
-			} catch (err) {
-				logger.warn("Failed to close pooled WebSocket {id}: {error}", {
-					id,
-					error: err,
-				});
-			}
-		}
+		this[kWsHandlers] = handlers;
 	}
 
 	/**
@@ -601,14 +604,14 @@ export class ServiceWorkerPool {
 	 * drops it without dispatching any event.
 	 */
 	sendWebSocketOpen(connectionID: string): void {
-		const owner = this.#wsConnectionOwners.get(connectionID);
+		const owner = this[kWsConnectionOwners].get(connectionID);
 		if (!owner) return;
 		owner.postMessage({type: "ws:open", connectionID});
 	}
 
 	/** Route an inbound WS frame from the platform socket to the owning worker. */
 	sendWebSocketMessage(connectionID: string, data: string | ArrayBuffer): void {
-		const owner = this.#wsConnectionOwners.get(connectionID);
+		const owner = this[kWsConnectionOwners].get(connectionID);
 		if (!owner) return;
 		owner.postMessage({type: "ws:message", connectionID, data});
 	}
@@ -620,266 +623,28 @@ export class ServiceWorkerPool {
 		reason: string,
 		wasClean: boolean,
 	): void {
-		const owner = this.#wsConnectionOwners.get(connectionID);
+		const owner = this[kWsConnectionOwners].get(connectionID);
 		if (!owner) return;
-		owner.postMessage({
-			type: "ws:close",
-			connectionID,
-			code,
-			reason,
-			wasClean,
-		});
-		this.#wsConnectionOwners.delete(connectionID);
+		owner.postMessage({type: "ws:close", connectionID, code, reason, wasClean});
+		this[kWsConnectionOwners].delete(connectionID);
 	}
 
 	/**
 	 * Initialize workers (must be called after construction)
 	 */
 	async init(): Promise<void> {
-		const promises: Promise<Worker>[] = [];
-		for (let i = 0; i < this.#options.workerCount; i++) {
-			promises.push(this.#createWorker(this.#appEntrypoint));
+		const promises: Array<Promise<Worker>> = [];
+		for (let i = 0; i < this[kOptions].workerCount; i++) {
+			promises.push(createPoolWorker(this, this[kAppEntrypoint]));
 		}
 		await Promise.all(promises);
-	}
-
-	/**
-	 * Create a worker from the unified bundle
-	 * The bundle self-initializes and sends "ready" when done
-	 */
-	async #createWorker(entrypoint: string): Promise<Worker> {
-		const worker = this.#options.createWorker
-			? await this.#options.createWorker(entrypoint)
-			: await createWebWorker(entrypoint);
-
-		// Set up promise to wait for ready signal
-		const readyPromise = new Promise<void>((resolve, reject) => {
-			const timeoutId = setTimeout(() => {
-				this.#pendingWorkerReady.delete(worker);
-				reject(
-					new Error(
-						`Worker failed to become ready within 30000ms (${entrypoint})`,
-					),
-				);
-			}, 30000);
-
-			this.#pendingWorkerReady.set(worker, {
-				resolve: () => {
-					clearTimeout(timeoutId);
-					resolve();
-				},
-				reject: (error: Error) => {
-					clearTimeout(timeoutId);
-					reject(error);
-				},
-			});
-		});
-
-		// Set up message handler
-		worker.addEventListener("message", (event) => {
-			this.#handleWorkerMessage(worker, event.data || event);
-		});
-
-		// Set up error handler
-		worker.addEventListener("error", (event: any) => {
-			const errorMessage =
-				event.message || event.error?.message || "Unknown worker error";
-			const error = new Error(`Worker error: ${errorMessage}`);
-			logger.error("Worker error: {error}", {
-				error: event.error || errorMessage,
-				filename: event.filename,
-				lineno: event.lineno,
-				colno: event.colno,
-			});
-
-			// Reject pending ready promise if exists
-			const pending = this.#pendingWorkerReady.get(worker);
-			if (pending) {
-				this.#pendingWorkerReady.delete(worker);
-				pending.reject(error);
-			}
-		});
-
-		logger.debug("Waiting for worker ready signal", {entrypoint});
-
-		await readyPromise;
-		this.#pendingWorkerReady.delete(worker);
-
-		// Yield to event loop to ensure worker's message handler is fully active.
-		// This works around a timing issue in Node.js worker_threads where the
-		// worker may post "ready" before its event loop is ready to receive messages.
-		await new Promise((resolve) => setTimeout(resolve, 0));
-
-		// Only add worker to the pool AFTER it's ready to handle requests
-		// This prevents requests being dispatched to workers that haven't
-		// finished initializing their ServiceWorker code
-		this.#workers.push(worker);
-		logger.debug("Worker ready", {entrypoint});
-
-		// Notify any waiters that a worker is now available
-		const waiters = this.#workerAvailableWaiters;
-		this.#workerAvailableWaiters = [];
-		for (const waiter of waiters) {
-			waiter.resolve();
-		}
-
-		return worker;
-	}
-
-	#handleWorkerMessage(worker: Worker, message: WorkerMessage) {
-		logger.debug("Worker message received", {type: message.type});
-
-		switch (message.type) {
-			case "ready": {
-				// Worker finished initialization, resolve the ready promise
-				const pending = this.#pendingWorkerReady.get(worker);
-				if (pending) {
-					pending.resolve();
-				}
-				logger.debug("ServiceWorker ready");
-				break;
-			}
-
-			case "response":
-				this.#handleResponse(message as WorkerResponse);
-				break;
-
-			case "error":
-				this.#handleError(message as WorkerErrorMessage);
-				break;
-
-			case "ws:upgrade": {
-				const m = message as WorkerUpgradeMessage;
-				const pending = this.#pendingRequests.get(m.requestID);
-				if (!pending) {
-					// The supervisor has already given up on this request
-					// (timeout or worker-side error rejection), so there's no
-					// physical socket to attach. Tell the worker to drop the
-					// connection it just registered, and don't record an owner
-					// — otherwise later ws:send / ws:close from this connection
-					// would route against a phantom.
-					worker.postMessage({
-						type: "ws:close",
-						connectionID: m.connectionID,
-						code: 1011,
-						reason: "Upgrade arrived after request timeout",
-						wasClean: false,
-					});
-					break;
-				}
-				this.#wsConnectionOwners.set(m.connectionID, worker);
-				if (pending.timeoutId) clearTimeout(pending.timeoutId);
-				pending.resolve({
-					upgrade: true,
-					connectionID: m.connectionID,
-					setCookieHeaders: m.setCookieHeaders,
-				});
-				this.#pendingRequests.delete(m.requestID);
-				break;
-			}
-
-			case "ws:send": {
-				const m = message as WorkerWSSendMessage;
-				// A throw here would escape the worker's message listener and
-				// could take the supervisor process down with it.
-				try {
-					this.#wsHandlers?.sendFrame(m.connectionID, m.data);
-				} catch (err) {
-					logger.error("Failed to send on WebSocket {id}: {error}", {
-						id: m.connectionID,
-						error: err,
-					});
-				}
-				break;
-			}
-
-			case "ws:close": {
-				const m = message as WorkerWSCloseMessage;
-				// Worker is initiating a close. Platform adapter calls
-				// ws.close() on the real socket; the real-socket close
-				// eventually arrives and triggers sendWebSocketClose back
-				// into the pool for owner cleanup.
-				try {
-					this.#wsHandlers?.closeConnection(m.connectionID, m.code, m.reason);
-				} catch (err) {
-					logger.error("Failed to close WebSocket {id}: {error}", {
-						id: m.connectionID,
-						error: err,
-					});
-				}
-				break;
-			}
-
-			default:
-				// Handle cache messages from PostMessageCache
-				if (message.type?.startsWith("cache:")) {
-					logger.debug("Cache message received", {type: message.type});
-					if (this.#cacheStorage) {
-						const storage = this.#cacheStorage as any;
-						if (typeof storage.handleMessage === "function") {
-							storage.handleMessage(worker, message).catch((err: Error) => {
-								logger.error("Cache message handling failed: {error}", {
-									error: err,
-								});
-							});
-						}
-					}
-				} else if (message.type === "broadcast:post") {
-					// Fan out to all OTHER workers
-					for (const w of this.#workers) {
-						if (w !== worker) {
-							w.postMessage({
-								type: "broadcast:deliver",
-								channel: message.channel,
-								data: message.data,
-							});
-						}
-					}
-				}
-				break;
-		}
-	}
-
-	#handleResponse(message: WorkerResponse) {
-		const pending = this.#pendingRequests.get(message.requestID);
-		if (pending) {
-			if (pending.timeoutId) {
-				clearTimeout(pending.timeoutId);
-			}
-			const response = new Response(message.response.body, {
-				status: message.response.status,
-				statusText: message.response.statusText,
-				headers: message.response.headers,
-			});
-			pending.resolve(response);
-			this.#pendingRequests.delete(message.requestID);
-		}
-	}
-
-	#handleError(message: WorkerErrorMessage) {
-		logger.error("Worker error message received: {error}", {
-			error: message.error,
-			stack: message.stack,
-			requestID: message.requestID,
-		});
-
-		if (message.requestID) {
-			const pending = this.#pendingRequests.get(message.requestID);
-			if (pending) {
-				if (pending.timeoutId) {
-					clearTimeout(pending.timeoutId);
-				}
-				pending.reject(new Error(message.error));
-				this.#pendingRequests.delete(message.requestID);
-			}
-		}
 	}
 
 	/**
 	 * Handle HTTP request using round-robin worker selection
 	 */
 	async handleRequest(request: Request): Promise<Response> {
-		const result = await this.#dispatchToWorker(request);
+		const result = await dispatchToWorker(this, request);
 		if (result instanceof Response) return result;
 		// A request that upgrades through a non-upgrade path (e.g. an Upgrade
 		// header without Connection: Upgrade, which Node routes to the plain
@@ -906,132 +671,7 @@ export class ServiceWorkerPool {
 	async handleUpgradeRequest(
 		request: Request,
 	): Promise<Response | WebSocketUpgradeResult> {
-		return this.#dispatchToWorker(request);
-	}
-
-	async #dispatchToWorker(
-		request: Request,
-	): Promise<Response | WebSocketUpgradeResult> {
-		// Wait for workers to be available (e.g., during reload)
-		if (this.#workers.length === 0) {
-			logger.debug("No workers available, waiting for worker to be ready");
-			await new Promise<void>((resolve, reject) => {
-				const waiter = {resolve, reject};
-				this.#workerAvailableWaiters.push(waiter);
-
-				// Timeout if no worker becomes available
-				const timeoutId = setTimeout(() => {
-					const index = this.#workerAvailableWaiters.indexOf(waiter);
-					if (index !== -1) {
-						this.#workerAvailableWaiters.splice(index, 1);
-						reject(new Error("Timeout waiting for worker to become available"));
-					}
-				}, this.#options.requestTimeout);
-
-				// Clear timeout if resolved/rejected normally
-				const originalResolve = waiter.resolve;
-				const originalReject = waiter.reject;
-				waiter.resolve = () => {
-					clearTimeout(timeoutId);
-					originalResolve();
-				};
-				waiter.reject = (error: Error) => {
-					clearTimeout(timeoutId);
-					originalReject(error);
-				};
-			});
-		}
-
-		const worker = this.#workers[this.#currentWorker];
-		logger.debug("Dispatching to worker", {
-			workerIndex: this.#currentWorker + 1,
-			totalWorkers: this.#workers.length,
-		});
-		this.#currentWorker = (this.#currentWorker + 1) % this.#workers.length;
-
-		const requestID = ++this.#requestID;
-
-		return new Promise((resolve, reject) => {
-			const timeoutId = setTimeout(() => {
-				if (this.#pendingRequests.has(requestID)) {
-					this.#pendingRequests.delete(requestID);
-					reject(new Error("Request timeout"));
-				}
-			}, this.#options.requestTimeout);
-
-			this.#pendingRequests.set(requestID, {resolve, reject, timeoutId});
-			this.#sendRequest(worker, request, requestID).catch(reject);
-		});
-	}
-
-	async #sendRequest(
-		worker: Worker,
-		request: Request,
-		requestID: number,
-	): Promise<void> {
-		let body: ArrayBuffer | null = null;
-		if (request.body) {
-			body = await request.arrayBuffer();
-		}
-
-		const workerRequest: WorkerRequest = {
-			type: "request",
-			request: {
-				url: request.url,
-				method: request.method,
-				headers: Object.fromEntries(request.headers.entries()),
-				body,
-			},
-			requestID,
-		};
-
-		if (body) {
-			worker.postMessage(workerRequest, [body]);
-		} else {
-			worker.postMessage(workerRequest);
-		}
-	}
-
-	/**
-	 * Gracefully shutdown a worker by closing all resources first
-	 */
-	async #gracefulShutdown(worker: Worker, timeout = 5000): Promise<void> {
-		return new Promise<void>((resolve) => {
-			let resolved = false;
-			const finish = (reason: "clean" | "error" | "timeout") => {
-				if (resolved) return;
-				resolved = true;
-				worker.removeEventListener("message", onMessage);
-				worker.removeEventListener("error", onError);
-				if (reason === "timeout") {
-					logger.warn("Worker shutdown timed out, forcing termination");
-				}
-				resolve();
-			};
-
-			const onMessage = (event: MessageEvent) => {
-				const message = event.data || event;
-				if (message?.type === "shutdown-complete") finish("clean");
-			};
-			// If the worker emits an error event, it's already in a dead/dying
-			// state — no point waiting the full timeout for a shutdown ack
-			// it will never send.
-			const onError = () => finish("error");
-
-			worker.addEventListener("message", onMessage);
-			worker.addEventListener("error", onError);
-
-			try {
-				worker.postMessage({type: "shutdown"});
-			} catch (_err) {
-				// postMessage can throw on already-terminated workers; treat
-				// as immediate completion.
-				finish("error");
-				return;
-			}
-
-			setTimeout(() => finish("timeout"), timeout);
-		});
+		return dispatchToWorker(this, request);
 	}
 
 	/**
@@ -1046,44 +686,44 @@ export class ServiceWorkerPool {
 		logger.debug("Reloading workers", {entrypoint});
 
 		// Update stored entrypoint
-		this.#appEntrypoint = entrypoint;
+		this[kAppEntrypoint] = entrypoint;
 
 		// Close any pooled WebSockets before tearing workers down. The
 		// physical socket lives in the supervisor; if we don't close it,
 		// the client would keep sending frames to a terminated worker.
-		this.#closePooledWebSockets(1012, "Server reloading");
-		await this.#drainClosedWebSockets();
+		closePooledWebSockets(this, 1012, "Server reloading");
+		await drainClosedWebSockets(this);
 
 		// Gracefully shutdown existing workers - close resources before terminating
-		const shutdownPromises = this.#workers.map((worker) =>
-			this.#gracefulShutdown(worker),
+		const shutdownPromises = this[kWorkers].map((worker) =>
+			gracefulShutdown(worker),
 		);
 		await Promise.allSettled(shutdownPromises);
 
 		// Now terminate the workers
-		const terminatePromises = this.#workers.map((worker) => worker.terminate());
+		const terminatePromises =
+			this[kWorkers].map((worker) => worker.terminate());
 		await Promise.allSettled(terminatePromises);
-		this.#workers = [];
-		this.#currentWorker = 0; // Reset round-robin index
+		this[kWorkers] = [];
+		this[kCurrentWorker] = 0; // Reset round-robin index
 
 		// Create new workers with new bundle
 		try {
-			const createPromises: Promise<Worker>[] = [];
-			for (let i = 0; i < this.#options.workerCount; i++) {
-				createPromises.push(this.#createWorker(entrypoint));
+			const createPromises: Array<Promise<Worker>> = [];
+			for (let i = 0; i < this[kOptions].workerCount; i++) {
+				createPromises.push(createPoolWorker(this, entrypoint));
 			}
 			await Promise.all(createPromises);
 			logger.info("Reloaded {count} workers", {
-				count: this.#options.workerCount,
+				count: this[kOptions].workerCount,
 			});
 		} catch (error) {
 			// If worker creation fails, reject any pending request waiters
-			const waiters = this.#workerAvailableWaiters;
-			this.#workerAvailableWaiters = [];
-			const reloadError =
-				error instanceof Error
-					? error
-					: new Error("Worker creation failed during reload");
+			const waiters = this[kWorkerAvailableWaiters];
+			this[kWorkerAvailableWaiters] = [];
+			const reloadError = error instanceof Error
+				? error
+				: new Error("Worker creation failed during reload");
 			for (const waiter of waiters) {
 				waiter.reject(reloadError);
 			}
@@ -1097,45 +737,467 @@ export class ServiceWorkerPool {
 	async terminate(): Promise<void> {
 		// Close any pooled WebSockets before shutting workers down so clients
 		// get a clean close frame instead of a silent drop when the server exits.
-		this.#closePooledWebSockets(1001, "Server shutting down");
-		await this.#drainClosedWebSockets();
+		closePooledWebSockets(this, 1001, "Server shutting down");
+		await drainClosedWebSockets(this);
 
 		// Gracefully shutdown workers first (close databases, etc.)
-		const shutdownPromises = this.#workers.map((worker) =>
-			this.#gracefulShutdown(worker),
+		const shutdownPromises = this[kWorkers].map((worker) =>
+			gracefulShutdown(worker),
 		);
 		await Promise.allSettled(shutdownPromises);
 
 		// Now terminate
-		const terminatePromises = this.#workers.map((worker) => worker.terminate());
+		const terminatePromises =
+			this[kWorkers].map((worker) => worker.terminate());
 		await Promise.allSettled(terminatePromises);
-		this.#workers = [];
-		this.#currentWorker = 0; // Reset round-robin index
-		this.#pendingRequests.clear();
-		this.#pendingWorkerReady.clear();
+		this[kWorkers] = [];
+		this[kCurrentWorker] = 0; // Reset round-robin index
+		this[kPendingRequests].clear();
+		this[kPendingWorkerReady].clear();
 
 		// Reject any pending request waiters
-		const waiters = this.#workerAvailableWaiters;
-		this.#workerAvailableWaiters = [];
+		const waiters = this[kWorkerAvailableWaiters];
+		this[kWorkerAvailableWaiters] = [];
 		const terminateError = new Error("Worker pool terminated");
 		for (const waiter of waiters) {
 			waiter.reject(terminateError);
 		}
 	}
+}
 
-	/**
-	 * Get the number of active workers
-	 */
-	get workerCount(): number {
-		return this.#workers.length;
+/**
+ * Wait (bounded) for the platform's close events to round-trip through
+ * sendWebSocketClose after closePooledWebSockets. Without this, worker
+ * termination races the close events: the owner map still points at
+ * soon-to-be-dead workers, so websocketclose handlers never run in them.
+ * Whatever remains after the deadline is swept so no entry outlives its
+ * worker.
+ */
+async function drainClosedWebSockets(
+	pool: ServiceWorkerPool,
+	timeout = 1000,
+): Promise<void> {
+	// Without platform handlers there is no adapter to deliver close
+	// events back — polling would burn the full timeout on every
+	// reload/terminate. (Owner entries can exist without handlers: a
+	// worker's ws:upgrade records ownership regardless.) Sweep directly.
+	if (!pool[kWsHandlers]) {
+		pool[kWsConnectionOwners].clear();
+		return;
+	}
+	const deadline = Date.now() + timeout;
+	while (pool[kWsConnectionOwners].size > 0 && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	if (pool[kWsConnectionOwners].size > 0) {
+		logger.warn("Sweeping {count} WebSocket owner entries at shutdown", {
+			count: pool[kWsConnectionOwners].size,
+		});
+		pool[kWsConnectionOwners].clear();
+	}
+}
+
+/**
+ * Close every pool-owned WebSocket connection; drainClosedWebSockets
+ * clears the bookkeeping. Called before reload / terminate so clients see
+ * a proper close frame instead of a socket wired to a worker that no
+ * longer exists.
+ */
+function closePooledWebSockets(
+	pool: ServiceWorkerPool,
+	code: number,
+	reason: string,
+): void {
+	if (!pool[kWsHandlers] || pool[kWsConnectionOwners].size === 0) return;
+	// Ask the platform to close each pool-owned socket. The owner-map
+	// entries stay in place — the platform delivers the actual close back
+	// asynchronously through `sendWebSocketClose`, which is what removes
+	// the entry and forwards `websocketclose` to the owning worker.
+	// Pre-clearing here would drop those events.
+	for (const id of [...pool[kWsConnectionOwners].keys()]) {
+		try {
+			pool[kWsHandlers].closeConnection(id, code, reason);
+		} catch (err) {
+			logger.warn("Failed to close pooled WebSocket {id}: {error}", {
+				id,
+				error: err,
+			});
+		}
+	}
+}
+
+/**
+ * Create a worker from the unified bundle
+ * The bundle self-initializes and sends "ready" when done
+ */
+async function createPoolWorker(
+	pool: ServiceWorkerPool,
+	entrypoint: string,
+): Promise<Worker> {
+	const worker = pool[kOptions].createWorker
+		? await pool[kOptions].createWorker(entrypoint)
+		: await createWebWorker(entrypoint);
+
+	// Set up promise to wait for ready signal
+	const readyPromise = new Promise<void>((resolve, reject) => {
+		const timeoutId = setTimeout(() => {
+			pool[kPendingWorkerReady].delete(worker);
+			reject(
+				new Error(
+					`Worker failed to become ready within 30000ms (${entrypoint})`,
+				),
+			);
+		}, 30000);
+
+		pool[kPendingWorkerReady].set(worker, {
+			resolve: () => {
+				clearTimeout(timeoutId);
+				resolve();
+			},
+			reject: (error: Error) => {
+				clearTimeout(timeoutId);
+				reject(error);
+			},
+		});
+	});
+
+	// Set up message handler
+	worker.addEventListener("message", (event) => {
+		handleWorkerMessage(pool, worker, event.data || event);
+	});
+
+	// Set up error handler
+	worker.addEventListener("error", (event: any) => {
+		const errorMessage =
+			event.message || event.error?.message || "Unknown worker error";
+		const error = new Error(`Worker error: ${errorMessage}`);
+		logger.error("Worker error: {error}", {
+			error: event.error || errorMessage,
+			filename: event.filename,
+			lineno: event.lineno,
+			colno: event.colno,
+		});
+
+		// Reject pending ready promise if exists
+		const pending = pool[kPendingWorkerReady].get(worker);
+		if (pending) {
+			pool[kPendingWorkerReady].delete(worker);
+			pending.reject(error);
+		}
+	});
+
+	logger.debug("Waiting for worker ready signal", {entrypoint});
+
+	await readyPromise;
+	pool[kPendingWorkerReady].delete(worker);
+
+	// Yield to event loop to ensure worker's message handler is fully active.
+	// This works around a timing issue in Node.js worker_threads where the
+	// worker may post "ready" before its event loop is ready to receive messages.
+	await new Promise((resolve) => setTimeout(resolve, 0));
+
+	// Only add worker to the pool AFTER it's ready to handle requests
+	// This prevents requests being dispatched to workers that haven't
+	// finished initializing their ServiceWorker code
+	pool[kWorkers].push(worker);
+	logger.debug("Worker ready", {entrypoint});
+
+	// Notify any waiters that a worker is now available
+	const waiters = pool[kWorkerAvailableWaiters];
+	pool[kWorkerAvailableWaiters] = [];
+	for (const waiter of waiters) {
+		waiter.resolve();
 	}
 
-	/**
-	 * Check if the pool is ready to handle requests
-	 */
-	get ready(): boolean {
-		return this.#workers.length > 0;
+	return worker;
+}
+
+function handleWorkerMessage(
+	pool: ServiceWorkerPool,
+	worker: Worker,
+	message: WorkerMessage,
+): void {
+	logger.debug("Worker message received", {type: message.type});
+
+	switch (message.type) {
+		case "ready": {
+			// Worker finished initialization, resolve the ready promise
+			const pending = pool[kPendingWorkerReady].get(worker);
+			if (pending) {
+				pending.resolve();
+			}
+			logger.debug("ServiceWorker ready");
+			break;
+		}
+
+		case "response":
+			handleResponse(pool, message as WorkerResponse);
+			break;
+
+		case "error":
+			handleError(pool, message as WorkerErrorMessage);
+			break;
+
+		case "ws:upgrade": {
+			const m = message as WorkerUpgradeMessage;
+			const pending = pool[kPendingRequests].get(m.requestID);
+			if (!pending) {
+				// The supervisor has already given up on this request
+				// (timeout or worker-side error rejection), so there's no
+				// physical socket to attach. Tell the worker to drop the
+				// connection it just registered, and don't record an owner
+				// — otherwise later ws:send / ws:close from this connection
+				// would route against a phantom.
+				worker.postMessage({
+					type: "ws:close",
+					connectionID: m.connectionID,
+					code: 1011,
+					reason: "Upgrade arrived after request timeout",
+					wasClean: false,
+				});
+				break;
+			}
+			pool[kWsConnectionOwners].set(m.connectionID, worker);
+			if (pending.timeoutId) clearTimeout(pending.timeoutId);
+			pending.resolve({
+				upgrade: true,
+				connectionID: m.connectionID,
+				setCookieHeaders: m.setCookieHeaders,
+			});
+			pool[kPendingRequests].delete(m.requestID);
+			break;
+		}
+
+		case "ws:send": {
+			const m = message as WorkerWSSendMessage;
+			// A throw here would escape the worker's message listener and
+			// could take the supervisor process down with it.
+			try {
+				pool[kWsHandlers]?.sendFrame(m.connectionID, m.data);
+			} catch (err) {
+				logger.error("Failed to send on WebSocket {id}: {error}", {
+					id: m.connectionID,
+					error: err,
+				});
+			}
+			break;
+		}
+
+		case "ws:close": {
+			const m = message as WorkerWSCloseMessage;
+			// Worker is initiating a close. Platform adapter calls
+			// ws.close() on the real socket; the real-socket close
+			// eventually arrives and triggers sendWebSocketClose back
+			// into the pool for owner cleanup.
+			try {
+				pool[kWsHandlers]?.closeConnection(m.connectionID, m.code, m.reason);
+			} catch (err) {
+				logger.error("Failed to close WebSocket {id}: {error}", {
+					id: m.connectionID,
+					error: err,
+				});
+			}
+			break;
+		}
+
+		default:
+			// Handle cache messages from PostMessageCache
+			if (message.type?.startsWith("cache:")) {
+				logger.debug("Cache message received", {type: message.type});
+				if (pool[kCacheStorage]) {
+					const storage = pool[kCacheStorage] as any;
+					if (typeof storage.handleMessage === "function") {
+						storage.handleMessage(worker, message).catch((err: Error) => {
+							logger.error("Cache message handling failed: {error}", {
+								error: err,
+							});
+						});
+					}
+				}
+			} else if (message.type === "broadcast:post") {
+				// Fan out to all OTHER workers
+				for (const w of pool[kWorkers]) {
+					if (w !== worker) {
+						w.postMessage({
+							type: "broadcast:deliver",
+							channel: message.channel,
+							data: message.data,
+						});
+					}
+				}
+			}
+			break;
 	}
+}
+
+function handleResponse(
+	pool: ServiceWorkerPool,
+	message: WorkerResponse,
+): void {
+	const pending = pool[kPendingRequests].get(message.requestID);
+	if (pending) {
+		if (pending.timeoutId) {
+			clearTimeout(pending.timeoutId);
+		}
+		const response = new Response(message.response.body, {
+			status: message.response.status,
+			statusText: message.response.statusText,
+			headers: message.response.headers,
+		});
+		pending.resolve(response);
+		pool[kPendingRequests].delete(message.requestID);
+	}
+}
+
+function handleError(
+	pool: ServiceWorkerPool,
+	message: WorkerErrorMessage,
+): void {
+	logger.error("Worker error message received: {error}", {
+		error: message.error,
+		stack: message.stack,
+		requestID: message.requestID,
+	});
+
+	if (message.requestID) {
+		const pending = pool[kPendingRequests].get(message.requestID);
+		if (pending) {
+			if (pending.timeoutId) {
+				clearTimeout(pending.timeoutId);
+			}
+			pending.reject(new Error(message.error));
+			pool[kPendingRequests].delete(message.requestID);
+		}
+	}
+}
+
+async function dispatchToWorker(
+	pool: ServiceWorkerPool,
+	request: Request,
+): Promise<Response | WebSocketUpgradeResult> {
+	// Wait for workers to be available (e.g., during reload)
+	if (pool[kWorkers].length === 0) {
+		logger.debug("No workers available, waiting for worker to be ready");
+		await new Promise<void>((resolve, reject) => {
+			const waiter = {resolve, reject};
+			pool[kWorkerAvailableWaiters].push(waiter);
+
+			// Timeout if no worker becomes available
+			const timeoutId = setTimeout(() => {
+				const index = pool[kWorkerAvailableWaiters].indexOf(waiter);
+				if (index !== -1) {
+					pool[kWorkerAvailableWaiters].splice(index, 1);
+					reject(new Error("Timeout waiting for worker to become available"));
+				}
+			}, pool[kOptions].requestTimeout);
+
+			// Clear timeout if resolved/rejected normally
+			const originalResolve = waiter.resolve;
+			const originalReject = waiter.reject;
+			waiter.resolve = () => {
+				clearTimeout(timeoutId);
+				originalResolve();
+			};
+			waiter.reject = (error: Error) => {
+				clearTimeout(timeoutId);
+				originalReject(error);
+			};
+		});
+	}
+
+	const worker = pool[kWorkers][pool[kCurrentWorker]];
+	logger.debug("Dispatching to worker", {
+		workerIndex: pool[kCurrentWorker] + 1,
+		totalWorkers: pool[kWorkers].length,
+	});
+	pool[kCurrentWorker] = (pool[kCurrentWorker] + 1) % pool[kWorkers].length;
+
+	const requestID = ++pool[kRequestId];
+
+	return new Promise((resolve, reject) => {
+		const timeoutId = setTimeout(() => {
+			if (pool[kPendingRequests].has(requestID)) {
+				pool[kPendingRequests].delete(requestID);
+				reject(new Error("Request timeout"));
+			}
+		}, pool[kOptions].requestTimeout);
+
+		pool[kPendingRequests].set(requestID, {resolve, reject, timeoutId});
+		sendRequest(worker, request, requestID).catch(reject);
+	});
+}
+
+async function sendRequest(
+	worker: Worker,
+	request: Request,
+	requestID: number,
+): Promise<void> {
+	let body: ArrayBuffer | null = null;
+	if (request.body) {
+		body = await request.arrayBuffer();
+	}
+
+	const workerRequest: WorkerRequest = {
+		type: "request",
+		request: {
+			url: request.url,
+			method: request.method,
+			headers: Object.fromEntries(request.headers.entries()),
+			body,
+		},
+		requestID,
+	};
+
+	if (body) {
+		worker.postMessage(workerRequest, [body]);
+	} else {
+		worker.postMessage(workerRequest);
+	}
+}
+
+/**
+ * Gracefully shutdown a worker by closing all resources first
+ */
+async function gracefulShutdown(worker: Worker, timeout = 5000): Promise<void> {
+	return new Promise<void>((resolve) => {
+		let resolved = false;
+		const finish = (reason: "clean" | "error" | "timeout") => {
+			if (resolved) return;
+			resolved = true;
+			worker.removeEventListener("message", onMessage);
+			worker.removeEventListener("error", onError);
+			if (reason === "timeout") {
+				logger.warn("Worker shutdown timed out, forcing termination");
+			}
+			resolve();
+		};
+
+		function onMessage(event: MessageEvent): void {
+			const message = event.data || event;
+			if (message?.type === "shutdown-complete") finish("clean");
+		}
+
+		// If the worker emits an error event, it's already in a dead/dying
+		// state — no point waiting the full timeout for a shutdown ack
+		// it will never send.
+		function onError(): void {
+			finish("error");
+		}
+
+		worker.addEventListener("message", onMessage);
+		worker.addEventListener("error", onError);
+
+		try {
+			worker.postMessage({type: "shutdown"});
+		} catch (_err) {
+			// postMessage can throw on already-terminated workers; treat
+			// as immediate completion.
+			finish("error");
+			return;
+		}
+
+		setTimeout(() => finish("timeout"), timeout);
+	});
 }
 
 // ============================================================================

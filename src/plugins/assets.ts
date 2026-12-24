@@ -28,18 +28,17 @@
  * // type: 'asset' is optional; { assetBase } alone also marks an asset import.
  */
 
-import {readFileSync, writeFileSync, mkdirSync, existsSync} from "fs";
 import {createHash} from "crypto";
-import {join, basename, extname, relative, dirname} from "path";
-import mime from "mime";
-import * as ESBuild from "esbuild";
-import {
-	type AssetManifest,
-	type AssetManifestEntry,
-} from "@b9g/assets/middleware";
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from "fs";
+import {basename, dirname, extname, join, relative} from "path";
+
+import type {AssetManifest, AssetManifestEntry} from "@b9g/assets/middleware";
 import {getLogger} from "@logtape/logtape";
-import type {SharedAssetsManifest} from "./assets-manifest.js";
+import * as ESBuild from "esbuild";
 import {nodeModulesPolyfillPlugin} from "esbuild-plugins-node-modules-polyfill";
+import mime from "mime";
+
+import type {SharedAssetsManifest} from "./assets-manifest.js";
 
 /**
  * File extensions that need transpilation (JS/TS files)
@@ -196,16 +195,14 @@ export function getAssetBase(
  * @param options - Plugin configuration options
  * @returns ESBuild/Bun plugin
  */
-export function assetsPlugin(options: AssetsPluginConfig = {}) {
+export function assetsPlugin(options: AssetsPluginConfig = {}): ESBuild.Plugin {
 	const outDir = options.outDir ?? "dist";
 	const minify = options.minify ?? true;
 	const sharedManifest = options.sharedManifest;
 	const manifest: AssetManifest = {
 		assets: {},
 		generated: new Date().toISOString(),
-		config: {
-			outDir,
-		},
+		config: {outDir},
 	};
 
 	// Cache esbuild contexts for incremental rebuilds (keyed by absolute path)
@@ -277,7 +274,7 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 					let outputExt = ext;
 					let mimeType: string | undefined;
 					// Additional chunk files from code splitting (to be written alongside the entry)
-					let chunkFiles: Array<{filename: string; content: Buffer}> = [];
+					const chunkFiles: Array<{filename: string; content: Buffer}> = [];
 
 					if (needsTranspilation) {
 						// Transpile TypeScript/JSX to JavaScript with Node.js polyfills for browser
@@ -402,10 +399,7 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 										return null;
 									}
 									// Mark as external (for CSS url() references like /assets/...)
-									return {
-										path: resolveArgs.path,
-										external: true,
-									};
+									return {path: resolveArgs.path, external: true};
 								});
 							},
 						};
@@ -475,7 +469,7 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 							writeFileSync(assetPath, file.contents);
 
 							// Add to manifest so assets middleware can serve it
-							const assetUrl = `${basePath}${assetFilename}`;
+							const assetURL = `${basePath}${assetFilename}`;
 							const assetHash = createHash("sha256")
 								.update(file.contents)
 								.digest("hex")
@@ -483,7 +477,7 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 							manifest.assets[assetFilename] = {
 								source: assetFilename,
 								output: assetFilename,
-								url: assetUrl,
+								url: assetURL,
 								hash: assetHash,
 								size: file.contents.length,
 								type: mime.getType(assetFilename) || undefined,
@@ -540,15 +534,15 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 						// Add chunk to manifest so assets middleware can serve it
 						// Use the full URL as the key to avoid collisions when the same
 						// chunk filename appears in different assetBase directories
-						const chunkUrl = `${basePath}${chunk.filename}`;
+						const chunkURL = `${basePath}${chunk.filename}`;
 						const chunkHash = createHash("sha256")
 							.update(chunk.content)
 							.digest("hex")
 							.slice(0, HASH_LENGTH);
-						manifest.assets[chunkUrl] = {
+						manifest.assets[chunkURL] = {
 							source: chunk.filename,
 							output: chunk.filename,
-							url: chunkUrl,
+							url: chunkURL,
 							hash: chunkHash,
 							size: chunk.content.length,
 							type: "application/javascript",
@@ -556,7 +550,7 @@ export function assetsPlugin(options: AssetsPluginConfig = {}) {
 
 						// Also update shared manifest
 						if (sharedManifest) {
-							sharedManifest.assets[chunkUrl] = manifest.assets[chunkUrl];
+							sharedManifest.assets[chunkURL] = manifest.assets[chunkURL];
 						}
 					}
 

@@ -2,15 +2,16 @@
  * BroadcastChannel Tests
  */
 
-import {describe, it, expect, afterEach} from "bun:test";
-import {
-	ShovelBroadcastChannel,
-	setBroadcastChannelRelay,
-	deliverBroadcastMessage,
-	setBroadcastChannelBackend,
-	hasBroadcastChannelBackend,
-} from "../src/internal/broadcast-channel.js";
+import {afterEach, describe, expect, it} from "bun:test";
+
 import type {BroadcastChannelBackend} from "../src/internal/broadcast-channel-backend.js";
+import {
+	deliverBroadcastMessage,
+	hasBroadcastChannelBackend,
+	setBroadcastChannelBackend,
+	setBroadcastChannelRelay,
+	ShovelBroadcastChannel,
+} from "../src/internal/broadcast-channel.js";
 
 describe("BroadcastChannel", () => {
 	it("constructor sets name", () => {

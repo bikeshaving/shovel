@@ -3,9 +3,15 @@
  * Node, Bun and workerd offer `util.types.isProxy`; a realm without it skips
  * the check, and a proxied array or Date is then accepted as its target.
  */
-const isProxy: (value: unknown) => boolean =
-	(globalThis as any).process?.getBuiltinModule?.("node:util")?.types
-		?.isProxy ?? (() => false);
+const isProxy = findIsProxy();
+
+function findIsProxy(): (value: unknown) => boolean {
+	const host = (globalThis as any).process;
+	if (host?.getBuiltinModule == null) return () => false;
+	const util = host.getBuiltinModule("node:util");
+	if (util?.types == null) return () => false;
+	return util.types.isProxy ?? (() => false);
+}
 
 /**
  * IndexedDB key encoding/decoding/validation/comparison.

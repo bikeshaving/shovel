@@ -3,21 +3,24 @@
  * serialized routes, which sends each navigation's request on to the server
  * and puts the response in #view.
  */
-import {Router, type NavigationLike} from "../../src/index.js";
+import {type NavigationLike, Router} from "../../src/index.js";
 
-declare const document: {
-	getElementById(id: string): {textContent: string | null} | null;
-};
+declare const document: {getElementById(id: string): {textContent: string |
+	null;} | null;};
 declare const location: {pathname: string};
 
 const state = globalThis as unknown as {
 	__ROUTES__: string;
+
 	/** One line per request, with the page's URL when it was made */
 	__loads__: string[];
+
 	/** One line per response rendered */
 	__handled__: string[];
+
 	/** Set to false by the server to turn precommit handlers off */
 	__PRECOMMIT__?: boolean;
+
 	/** Whether precommit handlers are in use */
 	__precommit__: boolean;
 };

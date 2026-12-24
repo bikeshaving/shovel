@@ -1,17 +1,20 @@
 import * as FS from "fs/promises";
 import * as OS from "os";
 import {join} from "path";
-import {test, expect, describe} from "bun:test";
+
 import {configure, reset} from "@logtape/logtape";
+import {describe, expect, test} from "bun:test";
 import * as JSONC from "jsonc-parser";
 import * as TOML from "smol-toml";
+
 import {buildCommand} from "../src/commands/build.js";
 import {
 	computeDesired,
 	findWranglerConfig,
-	scaffoldToml,
+	scaffoldTOML,
 	syncWranglerConfig,
 	usesAssetsDirectory,
+	type WranglerDesired,
 } from "../src/utils/wrangler.js";
 // @ts-expect-error -- plain JavaScript without type declarations
 import {copyFixtureToTemp} from "./utils.js";
@@ -21,7 +24,7 @@ const PLATFORM_DEFAULTS = {
 	public: {module: CF_DIRECTORIES_MODULE, export: "CloudflareAssetsDirectory"},
 };
 
-function desired(assetsDirectory = true) {
+function desired(assetsDirectory = true): WranglerDesired {
 	return computeDesired({
 		configDir: "/proj",
 		outDir: "/proj/dist",
@@ -29,7 +32,13 @@ function desired(assetsDirectory = true) {
 	});
 }
 
-async function tempProject(files: Record<string, string>) {
+async function tempProject(
+	files: Record<string, string>,
+): Promise<{
+	dir: string;
+	read: (name: string) => Promise<string>;
+	cleanup: () => Promise<void>;
+}> {
 	const dir = join(
 		OS.tmpdir(),
 		`shovel-wrangler-${Date.now()}-${Math.random().toString(36).slice(2)}`,
@@ -103,10 +112,8 @@ describe("syncWranglerConfig: no config file", () => {
 			expect(result.wrote).toBe(false);
 			expect(result.contents).toContain('name = "me-my-app"');
 			expect(
-				await FS.access(join(project.dir, "wrangler.toml")).then(
-					() => true,
-					() => false,
-				),
+				await FS.access(join(project.dir, "wrangler.toml"))
+					.then(() => true, () => false),
 			).toBe(false);
 		} finally {
 			await project.cleanup();
@@ -125,7 +132,7 @@ describe("syncWranglerConfig: no config file", () => {
 			});
 			expect(result.wrote).toBe(true);
 			const written = await project.read("wrangler.toml");
-			expect(written).toBe(scaffoldToml(desired(), "blog"));
+			expect(written).toBe(scaffoldTOML(desired(), "blog"));
 			expect(written).toContain('main = "dist/server/worker.js"');
 			expect(written).toContain('compatibility_flags = ["nodejs_compat"]');
 			expect(written).toContain("[assets]");
@@ -141,13 +148,13 @@ describe("syncWranglerConfig: wrangler.toml", () => {
 		const original = [
 			`name = "my-worker"`,
 			`main = "dist/server/worker.js"`,
-			``,
-			`[vars]`,
+			"",
+			"[vars]",
 			`FOO = "bar"`,
-			``,
-			`[assets]`,
+			"",
+			"[assets]",
 			`directory = "dist/public/"`,
-			``,
+			"",
 		].join("\n");
 		const project = await tempProject({"wrangler.toml": original});
 		try {
@@ -255,11 +262,10 @@ describe("syncWranglerConfig: wrangler.toml", () => {
 describe("syncWranglerConfig: wrangler.json / wrangler.jsonc", () => {
 	test("fills missing keys in wrangler.json", async () => {
 		const project = await tempProject({
-			"wrangler.json": JSON.stringify(
-				{name: "w", vars: {FOO: "bar"}},
-				null,
-				"\t",
-			),
+			"wrangler.json": JSON.stringify({
+				name: "w",
+				vars: {FOO: "bar"},
+			}, null, "\t"),
 		});
 		try {
 			const result = syncWranglerConfig({
@@ -319,10 +325,7 @@ async function saveOver(
 	name: string,
 	original: string,
 	wanted = desired(),
-): Promise<{
-	result: ReturnType<typeof syncWranglerConfig>;
-	written: string;
-}> {
+): Promise<{result: ReturnType<typeof syncWranglerConfig>; written: string}> {
 	const project = await tempProject({[name]: original});
 	try {
 		const options = {projectRoot: project.dir, desired: wanted, save: true};
@@ -418,10 +421,7 @@ describe("wrangler.toml syntax", () => {
 		const config = TOML.parse(written);
 		expect(config.main).toBe("dist/server/worker.js");
 		expect(config.assets).toEqual(ASSETS);
-		expect(config.vars).toEqual({
-			BASIC: text.slice(1),
-			LITERAL: text.slice(1),
-		});
+		expect(config.vars).toEqual({BASIC: text.slice(1), LITERAL: text.slice(1)});
 	});
 
 	test("keeps CRLF line endings", async () => {
@@ -492,13 +492,13 @@ describe("wrangler.toml syntax", () => {
 		expect(result.wrote).toBe(false);
 		expect(result.contents).toBe(null);
 		expect(result.blocked).toBeString();
-		expect(descriptions(result, "add")).toEqual([
-			`[assets] binding = "ASSETS"`,
-		]);
+		expect(
+			descriptions(result, "add"),
+		).toEqual([`[assets] binding = "ASSETS"`]);
 	});
 
 	test("lists the settings when the file does not parse", async () => {
-		const {result} = await saveOver("wrangler.toml", `name = \n`);
+		const {result} = await saveOver("wrangler.toml", "name = \n");
 		expect(result.wrote).toBe(false);
 		const [notice] = descriptions(result, "notice");
 		expect(notice).toContain("could not be parsed");
@@ -539,10 +539,11 @@ describe("wrangler.jsonc syntax", () => {
 			REAL.replace(
 				`"public" // user's own\n`,
 				`"public", // user's own\n\t\t"binding": "ASSETS"\n`,
-			).replace(
-				`}, // trailing\n`,
-				`}, // trailing\n\t"main": "dist/server/worker.js",\n\t"compatibility_date": "2024-09-23",\n\t"compatibility_flags": ["nodejs_compat"],\n`,
-			),
+			)
+				.replace(
+					"}, // trailing\n",
+					`}, // trailing\n\t"main": "dist/server/worker.js",\n\t"compatibility_date": "2024-09-23",\n\t"compatibility_flags": ["nodejs_compat"],\n`,
+				),
 		);
 	});
 
@@ -556,8 +557,8 @@ describe("wrangler.jsonc syntax", () => {
 	});
 
 	for (const [title, original] of Object.entries({
-		"an empty object": `{}`,
-		"an object with only a comment": `{\n\t// todo\n}\n`,
+		"an empty object": "{}",
+		"an object with only a comment": "{\n\t// todo\n}\n",
 		"a single line": `{"name": "w", "assets": {}}`,
 		"a single line with a trailing comma": `{"name": "w",}`,
 		"a line comment after a one-line object's property": `{"name": "w" // x\n}`,
@@ -715,61 +716,76 @@ describe("buildCommand --save", () => {
 		return messages;
 	}
 
-	test("completes the config once, then changes nothing", async () => {
-		const fixture = await copyFixtureToTemp("cloudflare-assets");
-		try {
-			const path = join(fixture.dir, "wrangler.toml");
-			const original = `name = "w"\nassets.binding = "ASSETS"\n\n[vars]\nmain = "x"\n`;
-			await FS.writeFile(path, original);
+	test(
+		"completes the config once, then changes nothing",
+		async () => {
+			const fixture = await copyFixtureToTemp("cloudflare-assets");
+			try {
+				const path = join(fixture.dir, "wrangler.toml");
+				const original = `name = "w"\nassets.binding = "ASSETS"\n\n[vars]\nmain = "x"\n`;
+				await FS.writeFile(path, original);
 
-			// Without --save the file is only reported on.
-			const reported = await build(fixture.dir, {platform: "cloudflare"});
-			expect(reported.join("\n")).toContain("(--save to apply)");
-			expect(await FS.readFile(path, "utf8")).toBe(original);
+				// Without --save the file is only reported on.
+				const reported = await build(fixture.dir, {platform: "cloudflare"});
+				expect(reported.join("\n")).toContain("(--save to apply)");
+				expect(await FS.readFile(path, "utf8")).toBe(original);
 
-			await build(fixture.dir, {platform: "cloudflare", save: true});
-			const written = await FS.readFile(path, "utf8");
-			expect(TOML.parse(written)).toEqual({
-				name: "w",
-				main: "dist/server/worker.js",
-				compatibility_date: "2024-09-23",
-				compatibility_flags: ["nodejs_compat"],
-				assets: ASSETS,
-				vars: {main: "x"},
-			});
+				await build(fixture.dir, {platform: "cloudflare", save: true});
+				const written = await FS.readFile(path, "utf8");
+				expect(TOML.parse(written)).toEqual({
+					name: "w",
+					main: "dist/server/worker.js",
+					compatibility_date: "2024-09-23",
+					compatibility_flags: ["nodejs_compat"],
+					assets: ASSETS,
+					vars: {main: "x"},
+				});
 
-			const second = await build(fixture.dir, {
-				platform: "cloudflare",
-				save: true,
-			});
-			expect(second.join("\n")).not.toContain("wrangler");
-			expect(await FS.readFile(path, "utf8")).toBe(written);
-		} finally {
-			await fixture.cleanup();
-		}
-	}, 30_000);
+				const second = await build(fixture.dir, {
+					platform: "cloudflare",
+					save: true,
+				});
+				expect(second.join("\n")).not.toContain("wrangler");
+				expect(await FS.readFile(path, "utf8")).toBe(written);
+			} finally {
+				await fixture.cleanup();
+			}
+		},
+		30_000,
+	);
 
-	test("is quiet about assets for a worker that has none", async () => {
-		const fixture = await copyFixtureToTemp("cloudflare-basic");
-		try {
-			await FS.writeFile(join(fixture.dir, "wrangler.toml"), BASE_TOML);
-			const messages = await build(fixture.dir, {platform: "cloudflare"});
-			expect(messages.join("\n")).not.toContain("wrangler");
-		} finally {
-			await fixture.cleanup();
-		}
-	}, 30_000);
+	test(
+		"is quiet about assets for a worker that has none",
+		async () => {
+			const fixture = await copyFixtureToTemp("cloudflare-basic");
+			try {
+				await FS.writeFile(join(fixture.dir, "wrangler.toml"), BASE_TOML);
+				const messages = await build(fixture.dir, {platform: "cloudflare"});
+				expect(messages.join("\n")).not.toContain("wrangler");
+			} finally {
+				await fixture.cleanup();
+			}
+		},
+		30_000,
+	);
 
-	test("says --save does nothing on another platform", async () => {
-		const fixture = await copyFixtureToTemp("cloudflare-basic");
-		try {
-			const messages = await build(fixture.dir, {platform: "node", save: true});
-			expect(messages.join("\n")).toContain("--save only applies");
-			expect(findWranglerConfig(fixture.dir)).toBe(null);
-		} finally {
-			await fixture.cleanup();
-		}
-	}, 30_000);
+	test(
+		"says --save does nothing on another platform",
+		async () => {
+			const fixture = await copyFixtureToTemp("cloudflare-basic");
+			try {
+				const messages = await build(fixture.dir, {
+					platform: "node",
+					save: true,
+				});
+				expect(messages.join("\n")).toContain("--save only applies");
+				expect(findWranglerConfig(fixture.dir)).toBe(null);
+			} finally {
+				await fixture.cleanup();
+			}
+		},
+		30_000,
+	);
 });
 
 describe("how static files are served", () => {

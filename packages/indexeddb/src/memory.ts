@@ -7,30 +7,30 @@
  * nothing beyond `structuredClone()` and loads in any JavaScript realm.
  */
 
-import {
-	compareKeys,
-	encodeKey,
-	validateKey,
-	extractKeyFromValue,
-} from "./internal/key.js";
-import {ConstraintError, NotFoundError} from "./internal/errors.js";
-import type {
-	EncodedKey,
-	KeyRangeSpec,
-	ObjectStoreMeta,
-	IndexMeta,
-	DatabaseMeta,
-	CursorDirection,
-	StoredRecord,
-	StoredValue,
-} from "./internal/types.js";
 import type {
 	IDBBackend,
 	IDBBackendConnection,
-	IDBBackendTransaction,
 	IDBBackendCursor,
+	IDBBackendTransaction,
 	IDBValueCodec,
 } from "./internal/backend.js";
+import {ConstraintError, NotFoundError} from "./internal/errors.js";
+import {
+	compareKeys,
+	encodeKey,
+	extractKeyFromValue,
+	validateKey,
+} from "./internal/key.js";
+import type {
+	CursorDirection,
+	DatabaseMeta,
+	EncodedKey,
+	IndexMeta,
+	KeyRangeSpec,
+	ObjectStoreMeta,
+	StoredRecord,
+	StoredValue,
+} from "./internal/types.js";
 
 /**
  * Extract a raw property value at a dot-path WITHOUT key validation.
@@ -156,6 +156,7 @@ class MemoryIndex {
 interface MemoryDatabase {
 	name: string;
 	version: number;
+
 	/** Version visible to databases() — only updated on versionchange commit. */
 	committedVersion: number;
 	stores: Map<string, MemoryStore>;
@@ -167,9 +168,9 @@ interface MemoryDatabase {
 // ============================================================================
 
 class MemoryTransaction implements IDBBackendTransaction {
-	#db: MemoryDatabase;
+	db: MemoryDatabase;
 	// Snapshots for rollback (readwrite/versionchange)
-	#snapshot!: {
+	snapshot!: {
 		stores: Map<string, MemoryStore>;
 		indexes: Map<string, MemoryIndex>;
 		version: number;
@@ -180,12 +181,12 @@ class MemoryTransaction implements IDBBackendTransaction {
 		_storeNames: string[],
 		mode: "readonly" | "readwrite" | "versionchange",
 	) {
-		this.#db = db;
-		this.#snapshot = null;
+		this.db = db;
+		this.snapshot = null;
 
 		// Save snapshot for rollback
 		if (mode !== "readonly") {
-			this.#snapshot = {
+			this.snapshot = {
 				stores: new Map(
 					Array.from(db.stores.entries()).map(([k, v]) => [k, v.clone()]),
 				),
@@ -200,32 +201,32 @@ class MemoryTransaction implements IDBBackendTransaction {
 	// ---- Schema operations ----
 
 	createObjectStore(meta: ObjectStoreMeta): void {
-		this.#db.stores.set(meta.name, new MemoryStore(meta));
+		this.db.stores.set(meta.name, new MemoryStore(meta));
 	}
 
 	deleteObjectStore(name: string): void {
-		this.#db.stores.delete(name);
+		this.db.stores.delete(name);
 		// Delete all indexes for this store
-		for (const [key] of this.#db.indexes) {
+		for (const [key] of this.db.indexes) {
 			if (key.startsWith(name + "/")) {
-				this.#db.indexes.delete(key);
+				this.db.indexes.delete(key);
 			}
 		}
 	}
 
 	renameObjectStore(oldName: string, newName: string): void {
-		const store = this.#db.stores.get(oldName);
+		const store = this.db.stores.get(oldName);
 		if (!store) return;
-		this.#db.stores.delete(oldName);
+		this.db.stores.delete(oldName);
 		store.meta = {...store.meta, name: newName};
-		this.#db.stores.set(newName, store);
+		this.db.stores.set(newName, store);
 		// Rename index keys that reference this store
-		for (const [key, idx] of this.#db.indexes) {
+		for (const [key, idx] of this.db.indexes) {
 			if (key.startsWith(oldName + "/")) {
 				const indexName = key.slice(oldName.length + 1);
-				this.#db.indexes.delete(key);
+				this.db.indexes.delete(key);
 				idx.meta = {...idx.meta, storeName: newName};
-				this.#db.indexes.set(`${newName}/${indexName}`, idx);
+				this.db.indexes.set(`${newName}/${indexName}`, idx);
 			}
 		}
 	}
@@ -233,38 +234,37 @@ class MemoryTransaction implements IDBBackendTransaction {
 	createIndex(meta: IndexMeta): void {
 		const indexKey = `${meta.storeName}/${meta.name}`;
 		const idx = new MemoryIndex(meta);
-		this.#db.indexes.set(indexKey, idx);
+		this.db.indexes.set(indexKey, idx);
 
 		// Populate index from existing data
-		const store = this.#db.stores.get(meta.storeName);
+		const store = this.db.stores.get(meta.storeName);
 		if (store) {
 			for (const entry of store.data) {
-				this.#addToIndex(idx, entry.key, entry.value, meta);
+				this.addToIndex(idx, entry.key, entry.value, meta);
 			}
 		}
 	}
 
 	deleteIndex(storeName: string, indexName: string): void {
-		this.#db.indexes.delete(`${storeName}/${indexName}`);
+		this.db.indexes.delete(`${storeName}/${indexName}`);
 	}
 
 	renameIndex(storeName: string, oldName: string, newName: string): void {
 		const key = `${storeName}/${oldName}`;
-		const idx = this.#db.indexes.get(key);
+		const idx = this.db.indexes.get(key);
 		if (!idx) return;
-		this.#db.indexes.delete(key);
+		this.db.indexes.delete(key);
 		idx.meta = {...idx.meta, name: newName};
-		this.#db.indexes.set(`${storeName}/${newName}`, idx);
+		this.db.indexes.set(`${storeName}/${newName}`, idx);
 	}
 
 	// ---- Data operations ----
 
 	get(storeName: string, key: EncodedKey): StoredRecord | undefined {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		const idx = binarySearch(store.data, key);
 		if (
-			idx < store.data.length &&
-			compareKeys(store.data[idx].key, key) === 0
+			idx < store.data.length && compareKeys(store.data[idx].key, key) === 0
 		) {
 			return store.data[idx];
 		}
@@ -276,7 +276,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): StoredRecord[] {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		const results: StoredRecord[] = [];
 		for (const entry of store.data) {
 			if (matchesRange(entry.key, range)) {
@@ -292,7 +292,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): EncodedKey[] {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		const results: EncodedKey[] = [];
 		for (const entry of store.data) {
 			if (matchesRange(entry.key, range)) {
@@ -304,17 +304,16 @@ class MemoryTransaction implements IDBBackendTransaction {
 	}
 
 	put(storeName: string, key: EncodedKey, value: StoredValue): void {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		const idx = binarySearch(store.data, key);
 
 		// Remove old index entries if updating
 		let oldEntry: {key: Uint8Array; value: StoredValue} | null = null;
 		if (
-			idx < store.data.length &&
-			compareKeys(store.data[idx].key, key) === 0
+			idx < store.data.length && compareKeys(store.data[idx].key, key) === 0
 		) {
 			oldEntry = store.data[idx];
-			this.#removeFromIndexes(storeName, oldEntry.key, oldEntry.value);
+			this.removeFromIndexes(storeName, oldEntry.key, oldEntry.value);
 			store.data[idx] = {key, value};
 		} else {
 			store.data.splice(idx, 0, {key, value});
@@ -322,12 +321,12 @@ class MemoryTransaction implements IDBBackendTransaction {
 
 		// Add new index entries — roll back on constraint error
 		try {
-			this.#addToAllIndexes(storeName, key, value);
+			this.addToAllIndexes(storeName, key, value);
 		} catch (e) {
 			if (oldEntry) {
 				// Restore the old entry
 				store.data[idx] = oldEntry;
-				this.#addToAllIndexes(storeName, oldEntry.key, oldEntry.value);
+				this.addToAllIndexes(storeName, oldEntry.key, oldEntry.value);
 			} else {
 				// Remove the newly inserted entry
 				store.data.splice(idx, 1);
@@ -337,11 +336,10 @@ class MemoryTransaction implements IDBBackendTransaction {
 	}
 
 	add(storeName: string, key: EncodedKey, value: StoredValue): void {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		const idx = binarySearch(store.data, key);
 		if (
-			idx < store.data.length &&
-			compareKeys(store.data[idx].key, key) === 0
+			idx < store.data.length && compareKeys(store.data[idx].key, key) === 0
 		) {
 			throw ConstraintError(
 				`Key already exists in object store "${storeName}"`,
@@ -350,7 +348,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		store.data.splice(idx, 0, {key, value});
 		// Add index entries — roll back on constraint error
 		try {
-			this.#addToAllIndexes(storeName, key, value);
+			this.addToAllIndexes(storeName, key, value);
 		} catch (e) {
 			store.data.splice(idx, 1);
 			throw e;
@@ -358,11 +356,11 @@ class MemoryTransaction implements IDBBackendTransaction {
 	}
 
 	delete(storeName: string, range: KeyRangeSpec): void {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		const toRemove: number[] = [];
 		for (let i = 0; i < store.data.length; i++) {
 			if (matchesRange(store.data[i].key, range)) {
-				this.#removeFromIndexes(
+				this.removeFromIndexes(
 					storeName,
 					store.data[i].key,
 					store.data[i].value,
@@ -377,10 +375,10 @@ class MemoryTransaction implements IDBBackendTransaction {
 	}
 
 	clear(storeName: string): void {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		store.data = [];
 		// Clear all indexes for this store
-		for (const [key, idx] of this.#db.indexes) {
+		for (const [key, idx] of this.db.indexes) {
 			if (key.startsWith(storeName + "/")) {
 				idx.data = [];
 			}
@@ -388,7 +386,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 	}
 
 	count(storeName: string, range?: KeyRangeSpec): number {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		if (!range) return store.data.length;
 		let count = 0;
 		for (const entry of store.data) {
@@ -404,7 +402,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		indexName: string,
 		key: EncodedKey,
 	): StoredRecord | undefined {
-		const idx = this.#getIndex(storeName, indexName);
+		const idx = this.getIndex(storeName, indexName);
 		const pos = binarySearchIndex(idx.data, key);
 		if (pos < idx.data.length && compareKeys(idx.data[pos].key, key) === 0) {
 			return this.get(storeName, idx.data[pos].primaryKey);
@@ -418,7 +416,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): StoredRecord[] {
-		const idx = this.#getIndex(storeName, indexName);
+		const idx = this.getIndex(storeName, indexName);
 		const results: StoredRecord[] = [];
 		for (const entry of idx.data) {
 			if (matchesRange(entry.key, range)) {
@@ -438,7 +436,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		count?: number,
 	): EncodedKey[] {
-		const idx = this.#getIndex(storeName, indexName);
+		const idx = this.getIndex(storeName, indexName);
 		const results: EncodedKey[] = [];
 		for (const entry of idx.data) {
 			if (matchesRange(entry.key, range)) {
@@ -454,7 +452,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		indexName: string,
 		range?: KeyRangeSpec,
 	): number {
-		const idx = this.#getIndex(storeName, indexName);
+		const idx = this.getIndex(storeName, indexName);
 		if (!range) return idx.data.length;
 		let count = 0;
 		for (const entry of idx.data) {
@@ -470,9 +468,9 @@ class MemoryTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		direction: CursorDirection = "next",
 	): IDBBackendCursor | null {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		// Find first entry matching range in the given direction
-		const first = this.#findFirstEntry(store.data, range, direction);
+		const first = this.findFirstEntry(store.data, range, direction);
 		if (!first) return null;
 		return new MemoryCursor(store, range, direction, first);
 	}
@@ -491,8 +489,8 @@ class MemoryTransaction implements IDBBackendTransaction {
 		range?: KeyRangeSpec,
 		direction: CursorDirection = "next",
 	): IDBBackendCursor | null {
-		const idx = this.#getIndex(storeName, indexName);
-		const store = this.#getStore(storeName);
+		const idx = this.getIndex(storeName, indexName);
+		const store = this.getStore(storeName);
 
 		// Find the first matching entry in the given direction
 		let firstEntry: IndexEntry | null = null;
@@ -564,7 +562,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 	// ---- Auto-increment ----
 
 	nextAutoIncrementKey(storeName: string): number {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		// Spec: if current >= 2^53 (maximum safe key generator value), throw ConstraintError
 		if (store.autoIncrementCurrent >= 2 ** 53) {
 			throw ConstraintError("Key generator has reached its maximum value");
@@ -574,7 +572,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 	}
 
 	maybeUpdateKeyGenerator(storeName: string, key: number): void {
-		const store = this.#getStore(storeName);
+		const store = this.getStore(storeName);
 		// Spec: set current number to smallest integer >= key.
 		// If that integer >= 2^53, the generator is "used up".
 		// Clamp at 2^53 so nextAutoIncrementKey will throw ConstraintError.
@@ -585,11 +583,11 @@ class MemoryTransaction implements IDBBackendTransaction {
 	}
 
 	getAutoIncrementCurrent(storeName: string): number {
-		return this.#getStore(storeName).autoIncrementCurrent;
+		return this.getStore(storeName).autoIncrementCurrent;
 	}
 
 	setAutoIncrementCurrent(storeName: string, value: number): void {
-		this.#getStore(storeName).autoIncrementCurrent = value;
+		this.getStore(storeName).autoIncrementCurrent = value;
 	}
 
 	// ---- Lifecycle ----
@@ -597,31 +595,31 @@ class MemoryTransaction implements IDBBackendTransaction {
 	commit(): void {
 		// For memory backend, data is already in place.
 		// Commit the version so databases() reflects it.
-		this.#db.committedVersion = this.#db.version;
-		this.#snapshot = null;
+		this.db.committedVersion = this.db.version;
+		this.snapshot = null;
 	}
 
 	abort(): void {
-		if (this.#snapshot) {
-			this.#db.stores = this.#snapshot.stores;
-			this.#db.indexes = this.#snapshot.indexes;
-			this.#db.version = this.#snapshot.version;
-			this.#snapshot = null;
+		if (this.snapshot) {
+			this.db.stores = this.snapshot.stores;
+			this.db.indexes = this.snapshot.indexes;
+			this.db.version = this.snapshot.version;
+			this.snapshot = null;
 		}
 	}
 
 	// ---- Private helpers ----
 
-	#getStore(name: string): MemoryStore {
-		const store = this.#db.stores.get(name);
+	getStore(name: string): MemoryStore {
+		const store = this.db.stores.get(name);
 		if (!store) {
 			throw NotFoundError(`Object store "${name}" not found`);
 		}
 		return store;
 	}
 
-	#getIndex(storeName: string, indexName: string): MemoryIndex {
-		const idx = this.#db.indexes.get(`${storeName}/${indexName}`);
+	getIndex(storeName: string, indexName: string): MemoryIndex {
+		const idx = this.db.indexes.get(`${storeName}/${indexName}`);
 		if (!idx) {
 			throw NotFoundError(
 				`Index "${indexName}" not found on store "${storeName}"`,
@@ -630,7 +628,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		return idx;
 	}
 
-	#findFirstEntry(
+	findFirstEntry(
 		data: SortedEntry[],
 		range: KeyRangeSpec | undefined,
 		direction: CursorDirection,
@@ -647,7 +645,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		return null;
 	}
 
-	#addToAllIndexes(
+	addToAllIndexes(
 		storeName: string,
 		primaryKey: Uint8Array,
 		value: StoredValue,
@@ -660,10 +658,10 @@ class MemoryTransaction implements IDBBackendTransaction {
 		// index is rolled back too.
 		const touched: MemoryIndex[] = [];
 		try {
-			for (const [key, idx] of this.#db.indexes) {
+			for (const [key, idx] of this.db.indexes) {
 				if (key.startsWith(storeName + "/")) {
 					touched.push(idx);
-					this.#addToIndex(idx, primaryKey, value, idx.meta);
+					this.addToIndex(idx, primaryKey, value, idx.meta);
 				}
 			}
 		} catch (e) {
@@ -676,7 +674,7 @@ class MemoryTransaction implements IDBBackendTransaction {
 		}
 	}
 
-	#addToIndex(
+	addToIndex(
 		idx: MemoryIndex,
 		primaryKey: Uint8Array,
 		value: StoredValue,
@@ -756,12 +754,12 @@ class MemoryTransaction implements IDBBackendTransaction {
 		}
 	}
 
-	#removeFromIndexes(
+	removeFromIndexes(
 		storeName: string,
 		primaryKey: Uint8Array,
 		_value: StoredValue,
 	): void {
-		for (const [key, idx] of this.#db.indexes) {
+		for (const [key, idx] of this.db.indexes) {
 			if (key.startsWith(storeName + "/")) {
 				idx.data = idx.data.filter(
 					(e) => compareKeys(e.primaryKey, primaryKey) !== 0,
@@ -776,11 +774,11 @@ class MemoryTransaction implements IDBBackendTransaction {
 // ============================================================================
 
 class MemoryCursor implements IDBBackendCursor {
-	#store: MemoryStore;
-	#range: KeyRangeSpec | undefined;
-	#direction: CursorDirection;
-	#currentKey: Uint8Array;
-	#currentValue: StoredValue;
+	store: MemoryStore;
+	range: KeyRangeSpec | undefined;
+	direction: CursorDirection;
+	currentKey: Uint8Array;
+	currentValue: StoredValue;
 
 	constructor(
 		store: MemoryStore,
@@ -788,37 +786,37 @@ class MemoryCursor implements IDBBackendCursor {
 		direction: CursorDirection,
 		initialEntry: SortedEntry,
 	) {
-		this.#store = store;
-		this.#range = range;
-		this.#direction = direction;
-		this.#currentKey = initialEntry.key;
-		this.#currentValue = initialEntry.value;
+		this.store = store;
+		this.range = range;
+		this.direction = direction;
+		this.currentKey = initialEntry.key;
+		this.currentValue = initialEntry.value;
 	}
 
 	get primaryKey(): EncodedKey {
-		return this.#currentKey;
+		return this.currentKey;
 	}
 
 	get key(): EncodedKey {
-		return this.#currentKey;
+		return this.currentKey;
 	}
 
 	get value(): StoredValue {
-		return this.#currentValue;
+		return this.currentValue;
 	}
 
 	continue(): boolean {
 		// Find next entry in the live data that comes after the current key
-		const data = this.#store.data;
-		if (this.#direction === "next" || this.#direction === "nextunique") {
+		const data = this.store.data;
+		if (this.direction === "next" || this.direction === "nextunique") {
 			// Find first entry with key > currentKey that matches range
 			for (let i = 0; i < data.length; i++) {
 				if (
-					compareKeys(data[i].key, this.#currentKey) > 0 &&
-					matchesRange(data[i].key, this.#range)
+					compareKeys(data[i].key, this.currentKey) > 0 &&
+					matchesRange(data[i].key, this.range)
 				) {
-					this.#currentKey = data[i].key;
-					this.#currentValue = data[i].value;
+					this.currentKey = data[i].key;
+					this.currentValue = data[i].value;
 					return true;
 				}
 			}
@@ -826,11 +824,11 @@ class MemoryCursor implements IDBBackendCursor {
 			// prev/prevunique: find last entry with key < currentKey that matches range
 			for (let i = data.length - 1; i >= 0; i--) {
 				if (
-					compareKeys(data[i].key, this.#currentKey) < 0 &&
-					matchesRange(data[i].key, this.#range)
+					compareKeys(data[i].key, this.currentKey) < 0 &&
+					matchesRange(data[i].key, this.range)
 				) {
-					this.#currentKey = data[i].key;
-					this.#currentValue = data[i].value;
+					this.currentKey = data[i].key;
+					this.currentValue = data[i].value;
 					return true;
 				}
 			}
@@ -840,13 +838,13 @@ class MemoryCursor implements IDBBackendCursor {
 }
 
 class MemoryIndexCursor implements IDBBackendCursor {
-	#index: MemoryIndex;
-	#store: MemoryStore;
-	#range: KeyRangeSpec | undefined;
-	#direction: CursorDirection;
-	#currentKey: Uint8Array;
-	#currentPrimaryKey: Uint8Array;
-	#currentValue: StoredValue;
+	index: MemoryIndex;
+	store: MemoryStore;
+	range: KeyRangeSpec | undefined;
+	direction: CursorDirection;
+	currentKey: Uint8Array;
+	currentPrimaryKey: Uint8Array;
+	currentValue: StoredValue;
 
 	constructor(
 		index: MemoryIndex,
@@ -855,30 +853,30 @@ class MemoryIndexCursor implements IDBBackendCursor {
 		direction: CursorDirection,
 		initialEntry: IndexEntry,
 	) {
-		this.#index = index;
-		this.#store = store;
-		this.#range = range;
-		this.#direction = direction;
-		this.#currentKey = initialEntry.key;
-		this.#currentPrimaryKey = initialEntry.primaryKey;
+		this.index = index;
+		this.store = store;
+		this.range = range;
+		this.direction = direction;
+		this.currentKey = initialEntry.key;
+		this.currentPrimaryKey = initialEntry.primaryKey;
 		// Cache value at positioning time
-		this.#currentValue = this.#lookupValue(initialEntry.primaryKey);
+		this.currentValue = this.lookupValue(initialEntry.primaryKey);
 	}
 
 	get primaryKey(): EncodedKey {
-		return this.#currentPrimaryKey;
+		return this.currentPrimaryKey;
 	}
 
 	get key(): EncodedKey {
-		return this.#currentKey;
+		return this.currentKey;
 	}
 
 	get value(): StoredValue {
-		return this.#currentValue;
+		return this.currentValue;
 	}
 
-	#lookupValue(pk: Uint8Array): StoredValue {
-		const data = this.#store.data;
+	lookupValue(pk: Uint8Array): StoredValue {
+		const data = this.store.data;
 		for (let i = 0; i < data.length; i++) {
 			if (compareKeys(data[i].key, pk) === 0) {
 				return data[i].value;
@@ -889,50 +887,50 @@ class MemoryIndexCursor implements IDBBackendCursor {
 	}
 
 	continue(): boolean {
-		const data = this.#index.data;
-		if (this.#direction === "next") {
+		const data = this.index.data;
+		if (this.direction === "next") {
 			// Find next entry after current (key, primaryKey)
 			for (let i = 0; i < data.length; i++) {
-				const keyCmp = compareKeys(data[i].key, this.#currentKey);
+				const keyCmp = compareKeys(data[i].key, this.currentKey);
 				if (
 					keyCmp > 0 ||
 					(keyCmp === 0 &&
-						compareKeys(data[i].primaryKey, this.#currentPrimaryKey) > 0)
+						compareKeys(data[i].primaryKey, this.currentPrimaryKey) > 0)
 				) {
-					if (matchesRange(data[i].key, this.#range)) {
-						this.#currentKey = data[i].key;
-						this.#currentPrimaryKey = data[i].primaryKey;
-						this.#currentValue = this.#lookupValue(data[i].primaryKey);
+					if (matchesRange(data[i].key, this.range)) {
+						this.currentKey = data[i].key;
+						this.currentPrimaryKey = data[i].primaryKey;
+						this.currentValue = this.lookupValue(data[i].primaryKey);
 						return true;
 					}
 				}
 			}
-		} else if (this.#direction === "nextunique") {
+		} else if (this.direction === "nextunique") {
 			// Find next entry with a different (greater) key
 			for (let i = 0; i < data.length; i++) {
 				if (
-					compareKeys(data[i].key, this.#currentKey) > 0 &&
-					matchesRange(data[i].key, this.#range)
+					compareKeys(data[i].key, this.currentKey) > 0 &&
+					matchesRange(data[i].key, this.range)
 				) {
-					this.#currentKey = data[i].key;
-					this.#currentPrimaryKey = data[i].primaryKey;
-					this.#currentValue = this.#lookupValue(data[i].primaryKey);
+					this.currentKey = data[i].key;
+					this.currentPrimaryKey = data[i].primaryKey;
+					this.currentValue = this.lookupValue(data[i].primaryKey);
 					return true;
 				}
 			}
-		} else if (this.#direction === "prev") {
+		} else if (this.direction === "prev") {
 			// Find previous entry before current (key, primaryKey)
 			for (let i = data.length - 1; i >= 0; i--) {
-				const keyCmp = compareKeys(data[i].key, this.#currentKey);
+				const keyCmp = compareKeys(data[i].key, this.currentKey);
 				if (
 					keyCmp < 0 ||
 					(keyCmp === 0 &&
-						compareKeys(data[i].primaryKey, this.#currentPrimaryKey) < 0)
+						compareKeys(data[i].primaryKey, this.currentPrimaryKey) < 0)
 				) {
-					if (matchesRange(data[i].key, this.#range)) {
-						this.#currentKey = data[i].key;
-						this.#currentPrimaryKey = data[i].primaryKey;
-						this.#currentValue = this.#lookupValue(data[i].primaryKey);
+					if (matchesRange(data[i].key, this.range)) {
+						this.currentKey = data[i].key;
+						this.currentPrimaryKey = data[i].primaryKey;
+						this.currentValue = this.lookupValue(data[i].primaryKey);
 						return true;
 					}
 				}
@@ -941,8 +939,8 @@ class MemoryIndexCursor implements IDBBackendCursor {
 			// prevunique: find previous entry with a different (lesser) key
 			for (let i = data.length - 1; i >= 0; i--) {
 				if (
-					compareKeys(data[i].key, this.#currentKey) < 0 &&
-					matchesRange(data[i].key, this.#range)
+					compareKeys(data[i].key, this.currentKey) < 0 &&
+					matchesRange(data[i].key, this.range)
 				) {
 					// For prevunique, we want the FIRST entry with this key (lowest primaryKey)
 					const targetKey = data[i].key;
@@ -954,9 +952,9 @@ class MemoryIndexCursor implements IDBBackendCursor {
 							break;
 						}
 					}
-					this.#currentKey = data[firstWithKey].key;
-					this.#currentPrimaryKey = data[firstWithKey].primaryKey;
-					this.#currentValue = this.#lookupValue(data[firstWithKey].primaryKey);
+					this.currentKey = data[firstWithKey].key;
+					this.currentPrimaryKey = data[firstWithKey].primaryKey;
+					this.currentValue = this.lookupValue(data[firstWithKey].primaryKey);
 					return true;
 				}
 			}
@@ -970,20 +968,20 @@ class MemoryIndexCursor implements IDBBackendCursor {
 // ============================================================================
 
 class MemoryConnection implements IDBBackendConnection {
-	#db: MemoryDatabase;
+	db: MemoryDatabase;
 
 	constructor(db: MemoryDatabase) {
-		this.#db = db;
+		this.db = db;
 	}
 
 	getMetadata(): DatabaseMeta {
 		const objectStores = new Map<string, ObjectStoreMeta>();
-		for (const [name, store] of this.#db.stores) {
+		for (const [name, store] of this.db.stores) {
 			objectStores.set(name, {...store.meta});
 		}
 
 		const indexes = new Map<string, IndexMeta[]>();
-		for (const [key, idx] of this.#db.indexes) {
+		for (const [key, idx] of this.db.indexes) {
 			const storeName = key.split("/")[0];
 			if (!indexes.has(storeName)) {
 				indexes.set(storeName, []);
@@ -992,8 +990,8 @@ class MemoryConnection implements IDBBackendConnection {
 		}
 
 		return {
-			name: this.#db.name,
-			version: this.#db.version,
+			name: this.db.name,
+			version: this.db.version,
 			objectStores,
 			indexes,
 		};
@@ -1003,15 +1001,15 @@ class MemoryConnection implements IDBBackendConnection {
 		storeNames: string[],
 		mode: "readonly" | "readwrite" | "versionchange",
 	): IDBBackendTransaction {
-		return new MemoryTransaction(this.#db, storeNames, mode);
+		return new MemoryTransaction(this.db, storeNames, mode);
 	}
 
 	setVersion(version: number): void {
-		this.#db.version = version;
+		this.db.version = version;
 	}
 
 	commitVersion(): void {
-		this.#db.committedVersion = this.#db.version;
+		this.db.committedVersion = this.db.version;
 	}
 
 	close(): void {
@@ -1032,17 +1030,22 @@ const memoryCodec: IDBValueCodec = {
 	decode: (stored) => structuredClone(stored),
 };
 
+const kDatabases = Symbol("databases");
+
+export interface MemoryBackend {
+	[kDatabases]: Map<string, MemoryDatabase>;
+}
+
 export class MemoryBackend implements IDBBackend {
-	#databases!: Map<string, MemoryDatabase>;
 	readonly codec: IDBValueCodec;
 
 	constructor() {
 		this.codec = memoryCodec;
-		this.#databases = new Map<string, MemoryDatabase>();
+		this[kDatabases] = new Map<string, MemoryDatabase>();
 	}
 
 	async open(name: string, _version: number): Promise<IDBBackendConnection> {
-		let db = this.#databases.get(name);
+		let db = this[kDatabases].get(name);
 		if (!db) {
 			db = {
 				name,
@@ -1051,7 +1054,7 @@ export class MemoryBackend implements IDBBackend {
 				stores: new Map(),
 				indexes: new Map(),
 			};
-			this.#databases.set(name, db);
+			this[kDatabases].set(name, db);
 		}
 		// Don't set version here — the factory sets it via connection.setVersion()
 		// AFTER creating the versionchange transaction (so the snapshot captures
@@ -1060,7 +1063,7 @@ export class MemoryBackend implements IDBBackend {
 	}
 
 	deleteDatabase(name: string): void {
-		this.#databases.delete(name);
+		this[kDatabases].delete(name);
 	}
 
 	databases(): Array<{name: string; version: number}> {
@@ -1068,7 +1071,7 @@ export class MemoryBackend implements IDBBackend {
 		// Databases mid-versionchange (committedVersion still 0 for new DBs,
 		// or stale for upgrades) are excluded or show the old version.
 		const result: Array<{name: string; version: number}> = [];
-		for (const [name, db] of this.#databases) {
+		for (const [name, db] of this[kDatabases]) {
 			if (db.committedVersion > 0) {
 				result.push({name, version: db.committedVersion});
 			}
@@ -1077,7 +1080,7 @@ export class MemoryBackend implements IDBBackend {
 	}
 
 	getVersion(name: string): number {
-		return this.#databases.get(name)?.committedVersion ?? 0;
+		return this[kDatabases].get(name)?.committedVersion ?? 0;
 	}
 
 	close(_name: string): void {

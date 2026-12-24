@@ -1,3 +1,5 @@
+/* eslint-disable acrocase/acrocase -- connectionID is a field of the pool's WebSocket API */
+
 /**
  * Node.js WebSocket adapter for Shovel.
  *
@@ -20,26 +22,28 @@
  *   `websocketclose` handlers run, so they can still reference it.
  */
 
-import * as HTTP from "node:http";
+import type * as HTTP from "node:http";
 import type {Socket} from "node:net";
-import {getLogger} from "@logtape/logtape";
+
 import {
-	ShovelFetchEvent,
-	ShovelServiceWorkerRegistration,
-	ShovelWebSocketConnection,
+	createOrderedDispatch,
 	dispatchFetchEvent,
-	dispatchWebSocketOpen,
 	dispatchWebSocketClose,
+	dispatchWebSocketOpen,
+	drainWebSocketMessageWork,
+	errorToResponse,
 	kBindRelay,
 	kGetUpgradeResult,
-	type WebSocketRelay,
-	errorToResponse,
+	type ShovelFetchEvent,
+	type ShovelServiceWorkerRegistration,
+	type ShovelWebSocketConnection,
 	toArrayBuffer,
-	createOrderedDispatch,
-	drainWebSocketMessageWork,
+	type WebSocketRelay,
 } from "@b9g/platform/runtime";
-import {buildRequestURL} from "./_request-url.js";
+import {getLogger} from "@logtape/logtape";
+
 import {writeBody} from "./_body.js";
+import {buildRequestURL} from "./_request-url.js";
 
 const logger = getLogger(["shovel", "platform", "node", "websocket"]);
 
@@ -86,9 +90,7 @@ export function attachNodeWebSocketHandler(
 	registration: ShovelServiceWorkerRegistration,
 ): () => Promise<void> {
 	// Lazy-load `ws` so environments without it don't fail to import this module.
-	let wsServerPromise: Promise<{
-		WebSocketServer: any;
-	}> | null = null;
+	let wsServerPromise: Promise<{WebSocketServer: any}> | null = null;
 	const loadWs = () => {
 		if (!wsServerPromise) wsServerPromise = import("ws");
 		return wsServerPromise;
@@ -136,12 +138,15 @@ export function attachNodeWebSocketHandler(
 				socket.localPort ?? 80,
 			);
 			const hasBody = req.method !== "GET" && req.method !== "HEAD";
-			request = new Request(url, {
-				method: req.method,
-				headers: req.headers as HeadersInit,
-				body: hasBody ? (req as any) : undefined,
-				duplex: hasBody ? "half" : undefined,
-			} as RequestInit);
+			request = new Request(
+				url,
+				{
+					method: req.method,
+					headers: req.headers as HeadersInit,
+					body: hasBody ? (req as any) : undefined,
+					duplex: hasBody ? "half" : undefined,
+				} as RequestInit,
+			);
 		} catch (_err) {
 			writeErrorAndDestroy(socket, 400, "Bad Request");
 			return;
@@ -158,10 +163,7 @@ export function attachNodeWebSocketHandler(
 		// User code first gets the connection in websocketopen, after the
 		// relay below is rebound to the live socket, so nothing can be sent
 		// or closed through this one.
-		const relay: WebSocketRelay = {
-			send() {},
-			close() {},
-		};
+		const relay: WebSocketRelay = {send() {}, close() {}};
 
 		let event: ShovelFetchEvent;
 		let response: Response | null;
@@ -310,7 +312,7 @@ export function attachNodeWebSocketHandler(
 		// immediate drain would run before those tasks exist, and user close
 		// handlers (presence removal, DB writes) would race server/database
 		// shutdown.
-		const closePromises: Promise<void>[] = [];
+		const closePromises: Array<Promise<void>> = [];
 		for (const {ws} of connections.values()) {
 			try {
 				closePromises.push(
@@ -349,9 +351,9 @@ export function attachNodeWebSocketHandler(
 export function attachNodePoolWebSocketHandler(
 	httpServer: HTTP.Server,
 	pool: {
-		handleUpgradeRequest?: (
-			request: Request,
-		) => Promise<Response | {upgrade: true; connectionID: string}>;
+		handleUpgradeRequest?: (request: Request) => Promise<
+			Response | {upgrade: true; connectionID: string}
+		>;
 		setWebSocketHandlers?: (h: {
 			sendFrame: (id: string, data: string | ArrayBuffer) => void;
 			closeConnection: (id: string, code?: number, reason?: string) => void;
@@ -397,15 +399,17 @@ export function attachNodePoolWebSocketHandler(
 	// sends once the socket is live, so every frame it sends is for a live
 	// socket or one that has since closed. Frames for an id with no socket
 	// are dropped: there is nothing to buffer for.
-	pool.setWebSocketHandlers?.({
-		sendFrame(connectionID, data) {
-			const ws = liveSockets.get(connectionID);
-			if (ws) sendOrTerminate(ws, connectionID, data);
-		},
-		closeConnection(connectionID, code, reason) {
-			liveSockets.get(connectionID)?.close(code ?? 1000, reason ?? "");
-		},
-	});
+	if (pool.setWebSocketHandlers) {
+		pool.setWebSocketHandlers({
+			sendFrame(connectionID, data) {
+				const ws = liveSockets.get(connectionID);
+				if (ws) sendOrTerminate(ws, connectionID, data);
+			},
+			closeConnection(connectionID, code, reason) {
+				liveSockets.get(connectionID)?.close(code ?? 1000, reason ?? "");
+			},
+		});
+	}
 
 	const upgradeListener = async (
 		req: HTTP.IncomingMessage,
@@ -433,12 +437,15 @@ export function attachNodePoolWebSocketHandler(
 				socket.localPort ?? 80,
 			);
 			const hasBody = req.method !== "GET" && req.method !== "HEAD";
-			request = new Request(url, {
-				method: req.method,
-				headers: req.headers as HeadersInit,
-				body: hasBody ? (req as any) : undefined,
-				duplex: hasBody ? "half" : undefined,
-			} as RequestInit);
+			request = new Request(
+				url,
+				{
+					method: req.method,
+					headers: req.headers as HeadersInit,
+					body: hasBody ? (req as any) : undefined,
+					duplex: hasBody ? "half" : undefined,
+				} as RequestInit,
+			);
 		} catch (_err) {
 			writeErrorAndDestroy(socket, 400, "Bad Request");
 			return;
@@ -563,7 +570,7 @@ export function attachNodePoolWebSocketHandler(
 
 	return async () => {
 		httpServer.off("upgrade", upgradeListener);
-		const closePromises: Promise<void>[] = [];
+		const closePromises: Array<Promise<void>> = [];
 		for (const ws of liveSockets.values()) {
 			try {
 				closePromises.push(
@@ -602,6 +609,7 @@ function isHeaderSafe(value: string): boolean {
 
 /** How long a rejected upgrade's connection may go without activity, in ms. */
 const REJECT_IDLE_TIMEOUT = 30_000;
+
 /** How long the client has to close its side once the response is sent. */
 const REJECT_LINGER = 1000;
 
@@ -666,10 +674,7 @@ function writeErrorAndDestroy(
 	// flush-before-FIN behavior) has a single implementation.
 	writeResponseAndDestroy(
 		socket,
-		new Response(message, {
-			status,
-			statusText: httpStatusText(status),
-		}),
+		new Response(message, {status, statusText: httpStatusText(status)}),
 	);
 }
 

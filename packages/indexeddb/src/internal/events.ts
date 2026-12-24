@@ -2,18 +2,17 @@
  * IDBVersionChangeEvent implementation.
  */
 
+import {assertBrand} from "./brand.js";
+
+const kOldVersion = Symbol("oldVersion");
+const kNewVersion = Symbol("newVersion");
+
+export interface IDBVersionChangeEvent {
+	[kOldVersion]: number;
+	[kNewVersion]: number | null;
+}
+
 export class IDBVersionChangeEvent extends Event {
-	#oldVersion: number;
-	#newVersion: number | null;
-
-	get oldVersion(): number {
-		return this.#oldVersion;
-	}
-
-	get newVersion(): number | null {
-		return this.#newVersion;
-	}
-
 	constructor(
 		type: string,
 		init?: {
@@ -27,8 +26,18 @@ export class IDBVersionChangeEvent extends Event {
 			bubbles: init?.bubbles ?? false,
 			cancelable: init?.cancelable ?? false,
 		});
-		this.#oldVersion = init?.oldVersion ?? 0;
-		this.#newVersion = init?.newVersion ?? null;
+		this[kOldVersion] = init?.oldVersion ?? 0;
+		this[kNewVersion] = init?.newVersion ?? null;
+	}
+
+	get oldVersion(): number {
+		assertBrand(this, kOldVersion);
+		return this[kOldVersion];
+	}
+
+	get newVersion(): number | null {
+		assertBrand(this, kOldVersion);
+		return this[kNewVersion];
 	}
 
 	get [Symbol.toStringTag](): string {

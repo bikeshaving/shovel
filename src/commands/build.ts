@@ -2,23 +2,24 @@
  * Production build system for Shovel apps
  * Creates self-contained, directly executable production builds
  */
-import {resolve, join, dirname, basename, relative} from "path";
-import {getLogger} from "@logtape/logtape";
-import {resolvePlatform} from "@b9g/platform";
 import {readdir, readFile, realpath, writeFile} from "fs/promises";
+import {basename, dirname, join, relative, resolve} from "path";
+
+import {resolvePlatform} from "@b9g/platform";
+import type {DevServer, PlatformModule} from "@b9g/platform/module";
+import {getLogger} from "@logtape/logtape";
 import type * as ESBuild from "esbuild";
 
 import {ServerBundler} from "../utils/bundler.js";
+import type {ProcessedShovelConfig} from "../utils/config.js";
+import {loadPlatformModule} from "../utils/platform.js";
+import {findProjectRoot, findWorkspaceRoot} from "../utils/project.js";
 import {
 	computeDesired,
 	findWranglerConfig,
 	syncWranglerConfig,
 	usesAssetsDirectory,
 } from "../utils/wrangler.js";
-import {findProjectRoot, findWorkspaceRoot} from "../utils/project.js";
-import {loadPlatformModule} from "../utils/platform.js";
-import type {ProcessedShovelConfig} from "../utils/config.js";
-import type {PlatformModule, DevServer} from "@b9g/platform/module";
 
 const logger = getLogger(["shovel", "build"]);
 
@@ -35,14 +36,11 @@ function formatBytes(bytes: number): string {
  * Log bundle sizes from metafile
  */
 function logBundleSizes(metafile: ESBuild.Metafile): void {
-	const outputs: {name: string; bytes: number}[] = [];
+	const outputs: Array<{name: string; bytes: number}> = [];
 
 	for (const [outputPath, output] of Object.entries(metafile.outputs)) {
 		if (!outputPath.endsWith(".js")) continue;
-		outputs.push({
-			name: basename(outputPath),
-			bytes: output.bytes,
-		});
+		outputs.push({name: basename(outputPath), bytes: output.bytes});
 	}
 
 	// Sort by size descending
@@ -64,15 +62,14 @@ function logBundleSizes(metafile: ESBuild.Metafile): void {
 		if (!outputPath.endsWith(".js")) continue;
 
 		// Collect inputs by category
-		const nodeModules: {path: string; bytes: number}[] = [];
-		const sourceFiles: {path: string; bytes: number}[] = [];
+		const nodeModules: Array<{path: string; bytes: number}> = [];
+		const sourceFiles: Array<{path: string; bytes: number}> = [];
 
 		for (const [inputPath, input] of Object.entries(output.inputs)) {
 			if (inputPath.includes("node_modules")) {
 				nodeModules.push({path: inputPath, bytes: input.bytesInOutput});
 			} else if (
-				!inputPath.startsWith("<") &&
-				!inputPath.startsWith("shovel:")
+				!inputPath.startsWith("<") && !inputPath.startsWith("shovel:")
 			) {
 				sourceFiles.push({path: inputPath, bytes: input.bytesInOutput});
 			}
@@ -102,6 +99,7 @@ function logBundleSizes(metafile: ESBuild.Metafile): void {
 export interface BuildResult {
 	/** Platform module (for running lifecycle) */
 	platformModule: PlatformModule;
+
 	/** Path to worker entry point */
 	workerPath: string | undefined;
 }
@@ -110,19 +108,15 @@ export interface BuildResult {
  * Build ServiceWorker app for production deployment
  * Uses the unified ServerBundler for consistent build output across all commands
  */
-export async function buildForProduction({
-	entrypoint,
-	outDir,
-	platform = "node",
-	userBuildConfig,
-	lifecycle,
-}: {
-	entrypoint: string;
-	outDir: string;
-	platform?: string;
-	userBuildConfig?: ProcessedShovelConfig["build"];
-	lifecycle?: {stage: "install" | "activate"};
-}): Promise<BuildResult> {
+export async function buildForProduction(
+	{entrypoint, outDir, platform = "node", userBuildConfig, lifecycle}: {
+		entrypoint: string;
+		outDir: string;
+		platform?: string;
+		userBuildConfig?: ProcessedShovelConfig["build"];
+		lifecycle?: {stage: "install" | "activate"};
+	},
+): Promise<BuildResult> {
 	const entryPath = resolve(entrypoint);
 	const outputDir = resolve(outDir);
 	const serverDir = join(outputDir, "server");
@@ -169,31 +163,26 @@ export async function buildForProduction({
 		path: outputs.supervisor || outputs.worker,
 	});
 
-	return {
-		platformModule,
-		workerPath: outputs.worker,
-	};
+	return {platformModule, workerPath: outputs.worker};
 }
 
 /**
  * Generate or copy package.json to output directory for self-contained deployment
  */
-async function generatePackageJSON({
-	serverDir,
-	platform,
-	entryPath,
-}: {
-	serverDir: string;
-	platform: string;
-	entryPath: string;
-}) {
+async function generatePackageJSON(
+	{serverDir, platform, entryPath}: {
+		serverDir: string;
+		platform: string;
+		entryPath: string;
+	},
+): Promise<void> {
 	// Look for package.json in the same directory as the entrypoint, not cwd
 	const entryDir = dirname(entryPath);
-	const sourcePackageJsonPath = resolve(entryDir, "package.json");
+	const sourcePackageJSONPath = resolve(entryDir, "package.json");
 
 	try {
 		// First try to copy existing package.json from source directory
-		const packageJSONContent = await readFile(sourcePackageJsonPath, "utf8");
+		const packageJSONContent = await readFile(sourcePackageJSONPath, "utf8");
 
 		// Validate package.json is valid JSON
 		try {
@@ -213,11 +202,11 @@ async function generatePackageJSON({
 		logger.debug("Could not copy package.json: {error}", {error});
 
 		try {
-			const generatedPackageJson =
+			const generatedPackageJSON =
 				await generateExecutablePackageJSON(platform);
 			await writeFile(
 				join(serverDir, "package.json"),
-				JSON.stringify(generatedPackageJson, null, 2),
+				JSON.stringify(generatedPackageJSON, null, 2),
 				"utf8",
 			);
 			logger.info("Generated package.json for {platform}", {platform});
@@ -233,7 +222,15 @@ async function generatePackageJSON({
 /**
  * Generate a minimal package.json for executable builds
  */
-async function generateExecutablePackageJSON(platform: string) {
+async function generateExecutablePackageJSON(
+	platform: string,
+): Promise<{
+	name: string;
+	version: string;
+	type: string;
+	private: boolean;
+	dependencies: Record<string, string>;
+}> {
 	const packageJSON: {
 		name: string;
 		version: string;
@@ -285,19 +282,15 @@ async function generateExecutablePackageJSON(platform: string) {
  * Compare wrangler config with the build output and log what's missing,
  * writing it with `save`.
  */
-async function reportWranglerConfig({
-	projectRoot,
-	outDir,
-	platformModule,
-	config,
-	save,
-}: {
-	projectRoot: string;
-	outDir: string;
-	platformModule: PlatformModule;
-	config: ProcessedShovelConfig;
-	save: boolean;
-}): Promise<void> {
+async function reportWranglerConfig(
+	{projectRoot, outDir, platformModule, config, save}: {
+		projectRoot: string;
+		outDir: string;
+		platformModule: PlatformModule;
+		config: ProcessedShovelConfig;
+		save: boolean;
+	},
+): Promise<void> {
 	const userDirectories = config.directories ?? {};
 	const publicFiles = await readdir(join(outDir, "public"));
 	const configPath = findWranglerConfig(projectRoot);
@@ -369,15 +362,16 @@ export async function buildCommand(
 	entrypoint: string,
 	options: {platform?: string; lifecycle?: boolean | string; save?: boolean},
 	config: ProcessedShovelConfig,
-) {
+): Promise<void> {
 	// Use same platform resolution as develop command
 	const platform = resolvePlatform({...options, config});
 
 	// Determine lifecycle stage if --lifecycle is provided
 	let lifecycleOption: {stage: "install" | "activate"} | undefined;
 	if (options.lifecycle) {
-		const stage =
-			typeof options.lifecycle === "string" ? options.lifecycle : "activate";
+		const stage = typeof options.lifecycle === "string"
+			? options.lifecycle
+			: "activate";
 		if (stage !== "install" && stage !== "activate") {
 			throw new Error(
 				`Invalid lifecycle stage: ${stage}. Must be "install" or "activate".`,
