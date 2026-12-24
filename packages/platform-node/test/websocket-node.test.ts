@@ -307,6 +307,49 @@ test("binary frame: ArrayBuffer round-trips", async () => {
 
 // ─── Upgrade decisions, open ordering, close validation ────────────────────
 
+test("a rejected client that never closes its side is disconnected", async () => {
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.respondWith(new Response("hello"));
+		});
+	});
+	const {hostname, port} = new URL(url);
+	// allowHalfOpen: don't answer the server's FIN with our own
+	const socket = NET.connect({
+		host: hostname,
+		port: +port,
+		allowHalfOpen: true,
+	});
+	socket.on("error", () => {});
+	let received = "";
+	socket.on("data", (chunk) => (received += chunk));
+	socket.write(
+		`GET / HTTP/1.1\r\nHost: ${hostname}:${port}\r\n` +
+			"Connection: Upgrade\r\nUpgrade: x\r\n\r\n",
+	);
+	const connections = () =>
+		new Promise<number>((resolve) =>
+			server!.getConnections((_error, count) => resolve(count)),
+		);
+	await new Promise((resolve) => socket.once("end", resolve));
+	expect(received).toStartWith("HTTP/1.1 200 OK");
+	expect(received).toEndWith("hello");
+	expect(await connections()).toBe(1);
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	expect(await connections()).toBe(0);
+	socket.destroy();
+}, 5000);
+
+test("a cookie that can't be encoded rejects the upgrade with a 500", async () => {
+	const url = await startServer(() => {
+		addShovelListener("fetch", (event: any) => {
+			event.cookieStore.set("name", "\ud83d");
+			event.upgradeWebSocket();
+		});
+	});
+	expect((await rejectedHandshake(url)).status).toBe(500);
+}, 5000);
+
 /** Send a handshake that the server rejects; returns the HTTP response. */
 async function rejectedHandshake(
 	url: string,

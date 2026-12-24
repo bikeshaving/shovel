@@ -29,7 +29,6 @@ import {
 	ShovelWebSocketConnection,
 	dispatchFetchEvent,
 	dispatchWebSocketOpen,
-	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
 	kBindRelay,
 	kGetUpgradeResult,
@@ -40,6 +39,7 @@ import {
 	drainWebSocketMessageWork,
 } from "@b9g/platform/runtime";
 import {buildRequestURL} from "./_request-url.js";
+import {writeBody} from "./_body.js";
 
 const logger = getLogger(["shovel", "platform", "node", "websocket"]);
 
@@ -49,6 +49,33 @@ const logger = getLogger(["shovel", "platform", "node", "websocket"]);
  * 100 MiB, which lets one client make the server buffer that much per message.
  */
 const MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
+
+/**
+ * How much may be waiting to go out on a connection, in bytes. A client that
+ * stops reading is disconnected when more is sent to it after that; otherwise
+ * everything sent to it, such as each message in a busy channel, would stay in
+ * the server's memory. The Bun adapter has the same limit.
+ */
+const MAX_BUFFERED_AMOUNT = 16 * 1024 * 1024;
+
+/** Send on a `ws` socket, or drop it if its client isn't reading. */
+function sendOrTerminate(
+	ws: any,
+	id: string,
+	data: string | ArrayBuffer,
+): void {
+	if (ws.readyState !== ws.OPEN) return;
+	if (ws.bufferedAmount > MAX_BUFFERED_AMOUNT) {
+		logger.warn(
+			"Disconnecting WebSocket {id}: its client is not reading ({bytes} bytes unsent)",
+			{id, bytes: ws.bufferedAmount},
+		);
+		// Not close(): the close frame would wait behind the unsent data
+		ws.terminate();
+		return;
+	}
+	ws.send(data);
+}
 
 /**
  * Install an upgrade listener. Returns a cleanup function that removes the
@@ -78,6 +105,7 @@ export function attachNodeWebSocketHandler(
 	// Per-connection dispatch queues so messages are delivered in order.
 	const {
 		enqueue,
+		enqueueMessage,
 		release: releaseDispatch,
 		drain: drainDispatch,
 	} = createOrderedDispatch();
@@ -174,6 +202,18 @@ export function attachNodeWebSocketHandler(
 			return;
 		}
 
+		// Throws on a cookie that can't be encoded, such as half a surrogate
+		// pair cut from client input
+		let setCookies: string[];
+		try {
+			setCookies = event.cookieStore.hasChanges()
+				? event.cookieStore.getSetCookieHeaders()
+				: [];
+		} catch (err) {
+			writeResponseAndDestroy(socket, errorToResponse(err));
+			return;
+		}
+
 		const wss = new wsModule.WebSocketServer({
 			noServer: true,
 			maxPayload: MAX_MESSAGE_SIZE,
@@ -181,8 +221,7 @@ export function attachNodeWebSocketHandler(
 		// Carry any Set-Cookie values the handler added via cookieStore onto
 		// the 101 handshake. `ws` exposes a "headers" event for adding raw
 		// HTTP header lines before it writes the response.
-		if (event.cookieStore.hasChanges()) {
-			const setCookies = event.cookieStore.getSetCookieHeaders();
+		if (setCookies.length > 0) {
 			wss.on("headers", (headers: string[]) => {
 				for (const sc of setCookies) {
 					if (!isHeaderSafe(sc)) {
@@ -218,8 +257,8 @@ export function attachNodeWebSocketHandler(
 
 			// Bind the connection's relay to the live socket.
 			conn[kBindRelay]({
-				send(_id, data) {
-					ws.send(data);
+				send(id, data) {
+					sendOrTerminate(ws, id, data);
 				},
 				close(_id, code, reason) {
 					ws.close(code ?? 1000, reason ?? "");
@@ -231,9 +270,7 @@ export function attachNodeWebSocketHandler(
 
 			ws.on("message", (data: Buffer, isBinary: boolean) => {
 				const payload = isBinary ? toArrayBuffer(data) : data.toString("utf8");
-				enqueue(conn.id, () =>
-					dispatchWebSocketMessage(registration, conn, payload),
-				);
+				enqueueMessage(registration, conn, payload);
 			});
 
 			ws.on("close", (code: number, reason: Buffer) => {
@@ -362,7 +399,8 @@ export function attachNodePoolWebSocketHandler(
 	// are dropped: there is nothing to buffer for.
 	pool.setWebSocketHandlers?.({
 		sendFrame(connectionID, data) {
-			liveSockets.get(connectionID)?.send(data);
+			const ws = liveSockets.get(connectionID);
+			if (ws) sendOrTerminate(ws, connectionID, data);
 		},
 		closeConnection(connectionID, code, reason) {
 			liveSockets.get(connectionID)?.close(code ?? 1000, reason ?? "");
@@ -474,6 +512,8 @@ export function attachNodePoolWebSocketHandler(
 					// Before any ws:message, so websocketopen comes first
 					pool.sendWebSocketOpen?.(connectionID);
 					ws.on("message", (data: Buffer, isBinary: boolean) => {
+						// ws keeps reading until the client answers a close
+						if (ws.readyState !== ws.OPEN) return;
 						const payload = isBinary
 							? toArrayBuffer(data)
 							: data.toString("utf8");
@@ -560,56 +600,61 @@ function isHeaderSafe(value: string): boolean {
 	return !/[\r\n]/.test(value);
 }
 
+/** How long a rejected upgrade's connection may go without activity, in ms. */
+const REJECT_IDLE_TIMEOUT = 30_000;
+/** How long the client has to close its side once the response is sent. */
+const REJECT_LINGER = 1000;
+
+/**
+ * Answer an upgrade request with a plain HTTP response. We can't use
+ * http.ServerResponse here because the socket is already hijacked for upgrade.
+ */
 function writeResponseAndDestroy(socket: Socket, response: Response): void {
-	// Cribbed from Node's internal HTTP response formatting. We can't use
-	// http.ServerResponse here because the socket is already hijacked for
-	// upgrade.
-	response
-		.arrayBuffer()
-		.then((buf) => {
-			const body = Buffer.from(buf);
-			const status = response.status;
-			const statusText = response.statusText || httpStatusText(status);
-			const headerLines: string[] = [
-				`HTTP/1.1 ${status} ${statusText}`,
-				`Content-Length: ${body.byteLength}`,
-				"Connection: close",
-			];
-			response.headers.forEach((value, key) => {
-				// We computed our own framing from the decoded text() body: a
-				// proxied response's original content-length/encoding would
-				// conflict with it (two Content-Length headers, or an encoding
-				// header for a body that is no longer encoded). Set-Cookie is
-				// handled below: Headers.forEach comma-joins repeated values,
-				// which corrupts cookies (including any Expires date).
-				const lower = key.toLowerCase();
-				if (
-					lower === "content-length" ||
-					lower === "content-encoding" ||
-					lower === "transfer-encoding" ||
-					lower === "connection" ||
-					lower === "set-cookie"
-				) {
-					return;
-				}
-				headerLines.push(`${key}: ${value}`);
-			});
-			for (const sc of response.headers.getSetCookie()) {
-				if (!isHeaderSafe(sc)) continue;
-				headerLines.push(`Set-Cookie: ${sc}`);
-			}
-			// Use `socket.end(...)` rather than write+destroy so the bytes
-			// are flushed to the client before the FIN; an immediate
-			// `destroy()` after `write()` can race the kernel buffer and
-			// surface as ECONNRESET on fast clients.
-			socket.end(
-				Buffer.concat([
-					Buffer.from(headerLines.join("\r\n") + "\r\n\r\n", "utf8"),
-					body,
-				]),
-			);
-		})
-		.catch(() => socket.destroy());
+	// Node's HTTP timeouts no longer apply to a hijacked socket, and ending our
+	// side leaves it open until the client ends theirs. A client that never
+	// does would hold a file descriptor for good.
+	socket.setTimeout(REJECT_IDLE_TIMEOUT, () => socket.destroy());
+	socket.once("finish", () => {
+		// Not at once: destroying a socket with unread input resets the
+		// connection, which can lose the response on its way to the client
+		const timer = setTimeout(() => socket.destroy(), REJECT_LINGER);
+		socket.once("close", () => clearTimeout(timer));
+	});
+
+	const {status} = response;
+	const headerLines: string[] = [
+		`HTTP/1.1 ${status} ${response.statusText || httpStatusText(status)}`,
+		"Connection: close",
+	];
+	// The end of the connection marks the end of the body: a proxied
+	// response's own length and encoding may not fit the body as decoded here.
+	if (!response.body) headerLines.push("Content-Length: 0");
+	response.headers.forEach((value, key) => {
+		// Set-Cookie is handled below: Headers.forEach comma-joins repeated
+		// values, which corrupts cookies (including any Expires date).
+		const lower = key.toLowerCase();
+		if (
+			lower === "content-length" ||
+			lower === "content-encoding" ||
+			lower === "transfer-encoding" ||
+			lower === "connection" ||
+			lower === "set-cookie"
+		) {
+			return;
+		}
+		headerLines.push(`${key}: ${value}`);
+	});
+	for (const sc of response.headers.getSetCookie()) {
+		if (!isHeaderSafe(sc)) continue;
+		headerLines.push(`Set-Cookie: ${sc}`);
+	}
+
+	(async () => {
+		socket.write(headerLines.join("\r\n") + "\r\n\r\n");
+		if (response.body) await writeBody(socket, response.body);
+		// end() rather than destroy(), so that what's written is flushed first
+		socket.end();
+	})().catch(() => socket.destroy());
 }
 
 function writeErrorAndDestroy(

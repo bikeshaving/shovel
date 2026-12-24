@@ -243,9 +243,15 @@ export function createFetchHandler(
 				);
 			}
 			const state = conn[kGetConnectionState]();
-			const setCookies = event.cookieStore.hasChanges()
-				? event.cookieStore.getSetCookieHeaders()
-				: [];
+			let setCookies: string[];
+			try {
+				setCookies = event.cookieStore.hasChanges()
+					? event.cookieStore.getSetCookieHeaders()
+					: [];
+			} catch (err) {
+				// A cookie that can't be encoded
+				return errorToResponse(err);
+			}
 
 			const ns = envRecord.SHOVEL_WS as DurableObjectNamespace;
 			const stub = ns.get(ns.idFromName("shovel-ws"));

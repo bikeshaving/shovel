@@ -687,6 +687,12 @@ const SERVICE_WORKER_EVENTS = [
 	"websocketclose",
 ] as const;
 
+/**
+ * What a fetch listener threw before anything answered the event. The request
+ * then fails with it, as if it had been passed to respondWith().
+ */
+const fetchListenerErrors = new WeakMap<Event, {error: unknown}>();
+
 /** Events whose async listeners are absorbed into the event's lifetime */
 const WEBSOCKET_EVENTS = new Set([
 	"websocketopen",
@@ -1391,6 +1397,11 @@ export class ShovelWebSocketConnection implements WebSocketConnection {
 		this.#closed = true;
 	}
 
+	/** @internal Whether the connection is closed or closing. */
+	_isClosed(): boolean {
+		return this.#closed;
+	}
+
 	/**
 	 * @internal Called during teardown to retire the connection: marks it
 	 * closed (so any retained reference's `send` / `close` / `subscribe`
@@ -1714,6 +1725,12 @@ export class ShovelServiceWorkerRegistration
 	}
 
 	/**
+	 * A listener that throws must not take the server down with it: Node and
+	 * Bun report it as an uncaught exception, which ends the worker, so one
+	 * request or frame a handler doesn't expect would be enough. Errors from
+	 * websocket and fetch listeners are caught here instead. A fetch event
+	 * that nothing answered then fails with the listener's error.
+	 *
 	 * WebSocket events auto-extend with promises returned by async listeners:
 	 * `async (event) => {...}` has no respondWith() to absorb a rejection, so
 	 * without this an async handler's throw becomes an unhandled rejection
@@ -1728,7 +1745,8 @@ export class ShovelServiceWorkerRegistration
 		callback: EventListenerOrEventListenerObject | null,
 		options?: AddEventListenerOptions | boolean,
 	): void {
-		if (WEBSOCKET_EVENTS.has(type) && callback !== null) {
+		const isWebSocketEvent = WEBSOCKET_EVENTS.has(type);
+		if ((isWebSocketEvent || type === "fetch") && callback !== null) {
 			let byType = this.#wrappedListeners.get(type);
 			if (!byType) {
 				byType = new WeakMap();
@@ -1737,10 +1755,28 @@ export class ShovelServiceWorkerRegistration
 			let wrapped = byType.get(callback);
 			if (!wrapped) {
 				wrapped = (event: Event) => {
-					const result =
-						typeof callback === "function"
-							? callback(event)
-							: callback.handleEvent(event);
+					let result: unknown;
+					try {
+						result =
+							typeof callback === "function"
+								? callback(event)
+								: callback.handleEvent(event);
+					} catch (error) {
+						if (
+							event instanceof ShovelFetchEvent &&
+							!event.hasResponded() &&
+							!fetchListenerErrors.has(event)
+						) {
+							// Logged when the request fails with it
+							fetchListenerErrors.set(event, {error});
+						} else {
+							getLogger(["shovel", "platform"]).error(
+								"{type} listener threw: {error}",
+								{type, error},
+							);
+						}
+						return;
+					}
 					const thenable = result as unknown as Promise<unknown> | undefined;
 					if (thenable && typeof thenable.then === "function") {
 						const absorbed = thenable.then(undefined, (err: unknown) => {
@@ -1752,7 +1788,10 @@ export class ShovelServiceWorkerRegistration
 						const maybeExtendable = event as Event & {
 							waitUntil?: (p: Promise<unknown>) => void;
 						};
-						if (typeof maybeExtendable.waitUntil === "function") {
+						if (
+							isWebSocketEvent &&
+							typeof maybeExtendable.waitUntil === "function"
+						) {
 							maybeExtendable.waitUntil(absorbed);
 						}
 					}
@@ -1770,7 +1809,7 @@ export class ShovelServiceWorkerRegistration
 		callback: EventListenerOrEventListenerObject | null,
 		options?: EventListenerOptions | boolean,
 	): void {
-		if (WEBSOCKET_EVENTS.has(type) && callback !== null) {
+		if ((WEBSOCKET_EVENTS.has(type) || type === "fetch") && callback !== null) {
 			const wrapped = this.#wrappedListeners.get(type)?.get(callback);
 			if (wrapped) {
 				super.removeEventListener(type, wrapped, options);
@@ -1954,6 +1993,8 @@ export class ShovelServiceWorkerRegistration
 			// Per ServiceWorker spec, respondWith() must be called synchronously
 			// during event dispatch. No need to defer - check immediately.
 			if (!event.hasResponded()) {
+				const thrown = fetchListenerErrors.get(event);
+				if (thrown) throw thrown.error;
 				throw new Error(
 					"No response provided for fetch event. " +
 						"respondWith() must be called synchronously during event dispatch.",
@@ -2092,6 +2133,61 @@ export function toArrayBuffer(view: Uint8Array): ArrayBuffer {
 }
 
 /**
+ * How much a connection may have waiting to be dispatched, in bytes. Frames
+ * wait while `websocketopen` handlers finish, and a client that sends at full
+ * speed meanwhile must not fill the server's memory.
+ */
+const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
+
+/** Counted per frame on top of its data, so that empty frames add up too. */
+const QUEUED_FRAME_OVERHEAD = 256;
+
+/**
+ * Tracks the bytes each connection has waiting. `add` returns false when the
+ * frame doesn't fit; one frame always fits in an empty queue. Call `remove`
+ * with the same frame once it has been dispatched.
+ */
+export function createQueueLimit(limit: number = MAX_QUEUED_BYTES): {
+	add(id: string, data: string | ArrayBuffer): boolean;
+	remove(id: string, data: string | ArrayBuffer): void;
+	clear(id: string): void;
+} {
+	const queued = new Map<string, number>();
+	const sizeOf = (data: string | ArrayBuffer) =>
+		QUEUED_FRAME_OVERHEAD +
+		(typeof data === "string" ? data.length : data.byteLength);
+	return {
+		add(id, data) {
+			const current = queued.get(id) ?? 0;
+			const next = current + sizeOf(data);
+			if (current > 0 && next > limit) return false;
+			queued.set(id, next);
+			return true;
+		},
+		remove(id, data) {
+			const next = (queued.get(id) ?? 0) - sizeOf(data);
+			if (next > 0) queued.set(id, next);
+			else queued.delete(id);
+		},
+		clear(id) {
+			queued.delete(id);
+		},
+	};
+}
+
+/**
+ * Close a connection whose client sends faster than its messages can be
+ * handled. Closing it also drops the messages it has waiting.
+ */
+export function closeOverloaded(connection: ShovelWebSocketConnection): void {
+	getLogger(["shovel", "platform"]).warn(
+		"Closing WebSocket {id}: too many messages are waiting to be handled",
+		{id: connection.id},
+	);
+	connection.close(1013, "Too many messages waiting");
+}
+
+/**
  * Per-connection ordered dispatch: open, then each frame, then the final
  * close, strictly in arrival order. Each task's returned promise is awaited
  * before the next runs: `dispatchWebSocketOpen`'s waits for the open
@@ -2101,26 +2197,48 @@ export function toArrayBuffer(view: Uint8Array): ArrayBuffer {
  * Separate connections proceed independently. Errors are logged and never
  * break the chain. `release` drops the chain reference so long-lived pools
  * don't retain settled promise chains.
+ *
+ * `enqueueMessage` is `enqueue` for a frame: it drops the frame if the
+ * connection is closed, and closes the connection if too much is waiting.
  */
 export function createOrderedDispatch(): {
 	enqueue(id: string, task: () => Promise<void>): void;
+	enqueueMessage(
+		registration: ShovelServiceWorkerRegistration,
+		connection: ShovelWebSocketConnection,
+		data: string | ArrayBuffer,
+	): void;
 	release(id: string): void;
 	drain(): Promise<void>;
 } {
 	const chains = new Map<string, Promise<void>>();
+	const queueLimit = createQueueLimit();
+	const enqueue = (id: string, task: () => Promise<void>) => {
+		const prev = chains.get(id) ?? Promise.resolve();
+		const next = prev.then(task).catch((err) => {
+			getLogger(["shovel", "platform"]).error(
+				"WebSocket dispatch error: {error}",
+				{error: err},
+			);
+		});
+		chains.set(id, next);
+	};
 	return {
-		enqueue(id, task) {
-			const prev = chains.get(id) ?? Promise.resolve();
-			const next = prev.then(task).catch((err) => {
-				getLogger(["shovel", "platform"]).error(
-					"WebSocket dispatch error: {error}",
-					{error: err},
-				);
+		enqueue,
+		enqueueMessage(registration, connection, data) {
+			if (connection._isClosed()) return;
+			if (!queueLimit.add(connection.id, data)) {
+				closeOverloaded(connection);
+				return;
+			}
+			enqueue(connection.id, () => {
+				queueLimit.remove(connection.id, data);
+				return dispatchWebSocketMessage(registration, connection, data);
 			});
-			chains.set(id, next);
 		},
 		release(id) {
 			chains.delete(id);
+			queueLimit.clear(id);
 		},
 		/** Settle every in-flight chain (shutdown/cleanup paths). */
 		async drain() {
@@ -2277,6 +2395,10 @@ export function dispatchWebSocketOpen(
 /**
  * Dispatch a `websocketmessage` event on the registration. Called by platform
  * adapters when a frame arrives on an accepted connection.
+ *
+ * Does nothing once the connection is closed. A client that ignores the close
+ * frame can go on sending, and one the app has just closed (banned, signed
+ * out) must not still be heard, including in frames queued before the close.
  */
 export function dispatchWebSocketMessage(
 	registration: ShovelServiceWorkerRegistration,
@@ -2284,6 +2406,7 @@ export function dispatchWebSocketMessage(
 	data: string | ArrayBuffer,
 	platformWaitUntil?: (promise: Promise<unknown>) => void,
 ): Promise<void> {
+	if (connection._isClosed()) return Promise.resolve();
 	const event = new ShovelWebSocketMessageEvent(
 		connection,
 		data,
@@ -3475,7 +3598,7 @@ export function startWorkerMessageLoop(
 	/**
 	 * Per-connection ordered dispatch queues to serialize message delivery.
 	 */
-	const wsDispatchChains = new Map<string, Promise<void>>();
+	const wsDispatch = createOrderedDispatch();
 
 	/**
 	 * Handle a fetch request
@@ -3511,13 +3634,15 @@ export function startWorkerMessageLoop(
 
 			const upgradeConn = event[kGetUpgradeResult]();
 			if (upgradeConn) {
+				// Can throw, on a cookie that can't be encoded: before the
+				// connection is registered, so that it isn't left behind
+				const setCookieHeaders = event.cookieStore.hasChanges()
+					? event.cookieStore.getSetCookieHeaders()
+					: undefined;
 				wsConnections.set(upgradeConn.id, upgradeConn);
 				// Tell the supervisor to accept the WebSocket handshake. The
 				// supervisor will keep the socket and deliver inbound frames
 				// via ws:message / ws:close messages (see handleMessage below).
-				const setCookieHeaders = event.cookieStore.hasChanges()
-					? event.cookieStore.getSetCookieHeaders()
-					: undefined;
 				sendMessage({
 					type: "ws:upgrade",
 					requestID: message.requestID,
@@ -3585,20 +3710,6 @@ export function startWorkerMessageLoop(
 		}
 	}
 
-	/** Enqueue a per-connection dispatch to keep frame order stable. */
-	function enqueueWsDispatch(id: string, task: () => Promise<void>): void {
-		const prev = wsDispatchChains.get(id) ?? Promise.resolve();
-		const next = prev
-			.then(task)
-			.catch((err) =>
-				messageLogger.error(
-					`[Worker-${workerId}] WS dispatch failed: {error}`,
-					{error: err},
-				),
-			);
-		wsDispatchChains.set(id, next);
-	}
-
 	/**
 	 * Handle incoming messages from main thread
 	 */
@@ -3640,16 +3751,14 @@ export function startWorkerMessageLoop(
 			const conn = wsConnections.get(id);
 			if (!conn || wsOpened.has(id)) return;
 			wsOpened.add(id);
-			enqueueWsDispatch(id, () => dispatchWebSocketOpen(registration, conn));
+			wsDispatch.enqueue(id, () => dispatchWebSocketOpen(registration, conn));
 			return;
 		}
 
 		if (message?.type === "ws:message") {
 			const conn = wsConnections.get(message.connectionID);
 			if (!conn || !wsOpened.has(message.connectionID)) return;
-			enqueueWsDispatch(message.connectionID, () =>
-				dispatchWebSocketMessage(registration, conn, message.data),
-			);
+			wsDispatch.enqueueMessage(registration, conn, message.data);
 			return;
 		}
 
@@ -3667,7 +3776,7 @@ export function startWorkerMessageLoop(
 				conn._releaseSubscriptions();
 				return;
 			}
-			enqueueWsDispatch(id, async () => {
+			wsDispatch.enqueue(id, async () => {
 				try {
 					await dispatchWebSocketClose(
 						registration,
@@ -3679,7 +3788,7 @@ export function startWorkerMessageLoop(
 				} finally {
 					wsConnections.delete(id);
 					wsOpened.delete(id);
-					wsDispatchChains.delete(id);
+					wsDispatch.release(id);
 				}
 			});
 			return;
@@ -3697,16 +3806,14 @@ export function startWorkerMessageLoop(
 					// connection out from under it.
 					// Bounded: the supervisor stops waiting for shutdown-complete
 					// after 5s anyway.
-					if (wsDispatchChains.size > 0) {
-						let timer: ReturnType<typeof setTimeout> | undefined;
-						await Promise.race([
-							Promise.allSettled([...wsDispatchChains.values()]),
-							new Promise((resolve) => {
-								timer = setTimeout(resolve, 2000);
-							}),
-						]);
-						clearTimeout(timer);
-					}
+					let timer: ReturnType<typeof setTimeout> | undefined;
+					await Promise.race([
+						wsDispatch.drain(),
+						new Promise((resolve) => {
+							timer = setTimeout(resolve, 2000);
+						}),
+					]);
+					clearTimeout(timer);
 					// Also drain async websocket handler work (db writes, etc.)
 					// that resolves after the dispatch chain settles.
 					await drainWebSocketMessageWork(2000);

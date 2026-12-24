@@ -173,7 +173,15 @@ declare global {
 		readonly url: string;
 		/** A copy of the `data` the upgrade was accepted with. */
 		readonly data: Data;
-		/** Send a message on this connection. */
+		/**
+		 * Send a message on this connection.
+		 *
+		 * On Node and Bun, a client that has stopped reading is disconnected
+		 * (1006) once more than 16 MiB is waiting to go out to it. Cloudflare
+		 * doesn't report how much is waiting, so there an app that sends a lot
+		 * to clients it doesn't trust should limit it, for example by waiting
+		 * for the client to acknowledge messages.
+		 */
 		send(data: string | ArrayBuffer): void;
 		/**
 		 * Close this connection. Throws an "InvalidAccessError" DOMException
@@ -222,7 +230,10 @@ declare global {
 		 * your cookies with it, so an upgrade from a page on another origin is
 		 * answered with 403 unless `origin` allows it. The server's own origin
 		 * is taken from the request's URL, so a proxy in front has to pass the
-		 * `Host` header through, or the public origin has to be listed.
+		 * `Host` header through, or the public origin has to be listed. Behind
+		 * a proxy that handles TLS the server can't tell `http:` from `https:`,
+		 * and allows both for its own host: use HSTS to keep browsers off the
+		 * `http:` one.
 		 *
 		 * @example
 		 * event.upgradeWebSocket({origin: "https://app.example.com"});

@@ -41,6 +41,8 @@ import {
 	dispatchWebSocketOpen,
 	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
+	createQueueLimit,
+	closeOverloaded,
 	kGetConnectionState,
 	runLifecycle,
 	setBroadcastChannelBackend,
@@ -61,6 +63,14 @@ interface EstablishState {
 	data?: unknown;
 	setCookies?: string[];
 }
+
+/**
+ * The live connections of each Durable Object in this isolate, by object id.
+ * Evicting an object to hibernate it can leave the isolate, and so its
+ * module state, in place: the old connections' BroadcastChannel listeners
+ * would stay registered next to those of the connections rebuilt on wake.
+ */
+const liveConnections = new Map<string, Set<ShovelWebSocketConnection>>();
 
 export class ShovelWebSocketDO extends DurableObject {
 	#registration: ShovelServiceWorkerRegistration | null;
@@ -94,6 +104,8 @@ export class ShovelWebSocketDO extends DurableObject {
 	#persistScheduled: Set<string>;
 	/** Connection ids already closed because their state didn't fit. */
 	#oversized: Set<string>;
+	/** Bounds the messages waiting while websocketopen handlers finish. */
+	#queueLimit: ReturnType<typeof createQueueLimit>;
 
 	constructor(ctx: DurableObjectState, env: Record<string, unknown>) {
 		super(ctx, env as any);
@@ -109,6 +121,7 @@ export class ShovelWebSocketDO extends DurableObject {
 		this.#pendingEstablish = new Map();
 		this.#persistScheduled = new Set();
 		this.#oversized = new Set();
+		this.#queueLimit = createQueueLimit();
 	}
 
 	async #ensureRuntime(): Promise<ShovelServiceWorkerRegistration> {
@@ -181,6 +194,9 @@ export class ShovelWebSocketDO extends DurableObject {
 		// accepted pre-hibernation is available via ctx.getWebSockets(); we
 		// reconstruct a runtime Connection for each so subsequent messages
 		// dispatch correctly.
+		const objectId = this.ctx.id.toString();
+		const previous = liveConnections.get(objectId);
+		liveConnections.set(objectId, new Set());
 		for (const ws of this.ctx.getWebSockets()) {
 			const conn = this.#buildConnectionFromSocket(ws);
 			if (conn) {
@@ -188,6 +204,10 @@ export class ShovelWebSocketDO extends DurableObject {
 				this.#socketIds.set(ws, conn.id);
 			}
 		}
+		// Release what an evicted instance of this object left behind. After
+		// the rebuild, so that a channel still in use never looks empty and its
+		// pub/sub registration stays.
+		for (const conn of previous ?? []) conn._releaseSubscriptions();
 
 		this.#registration = reg;
 		return reg;
@@ -211,6 +231,13 @@ export class ShovelWebSocketDO extends DurableObject {
 			data: attachment.data,
 			subscribedChannels: attachment.subscribedChannels ?? [],
 		});
+		// The app closed it, and the client hasn't answered yet
+		if (
+			ws.readyState === WebSocket.CLOSING ||
+			ws.readyState === WebSocket.CLOSED
+		) {
+			conn._markClosed();
+		}
 		// The attachment already holds this state
 		this.#persistedChannels.set(
 			conn.id,
@@ -248,6 +275,10 @@ export class ShovelWebSocketDO extends DurableObject {
 				});
 			},
 		});
+		const objectId = this.ctx.id.toString();
+		let live = liveConnections.get(objectId);
+		if (!live) liveConnections.set(objectId, (live = new Set()));
+		live.add(conn);
 		return conn;
 	}
 
@@ -407,6 +438,8 @@ export class ShovelWebSocketDO extends DurableObject {
 					// Without its attachment the connection would lose its data
 					// when the DO hibernates, so it was refused (closed with
 					// 1011) before any event: forget it
+					conn._releaseSubscriptions();
+					liveConnections.get(this.ctx.id.toString())?.delete(conn);
 					this.#socketIds.delete(server);
 					this.#oversized.delete(conn.id);
 					this.#persistedChannels.delete(conn.id);
@@ -453,11 +486,16 @@ export class ShovelWebSocketDO extends DurableObject {
 			conn = this.#buildConnectionFromSocket(ws) ?? undefined;
 			if (conn) this.#connections.set(id, conn);
 		}
-		if (!conn) return;
+		if (!conn || conn._isClosed()) return;
+		if (!this.#queueLimit.add(id, message)) {
+			closeOverloaded(conn);
+			return;
+		}
 
-		return this.#dispatch(ws, conn, (waitUntil) =>
-			dispatchWebSocketMessage(registration, conn!, message, waitUntil),
-		);
+		return this.#dispatch(ws, conn, (waitUntil) => {
+			this.#queueLimit.remove(id, message);
+			return dispatchWebSocketMessage(registration, conn!, message, waitUntil);
+		});
 	}
 
 	/**
@@ -584,7 +622,7 @@ export class ShovelWebSocketDO extends DurableObject {
 		const conn =
 			this.#connections.get(id) ?? this.#buildConnectionFromSocket(ws);
 		if (!conn) {
-			this.#cleanupConnection(id);
+			this.#cleanupConnection(id, null);
 			return;
 		}
 		const env = (this.env ?? {}) as Record<string, unknown>;
@@ -598,12 +636,14 @@ export class ShovelWebSocketDO extends DurableObject {
 			.catch((err) =>
 				logger.error("webSocketClose dispatch failed: {error}", {error: err}),
 			)
-			.finally(() => this.#cleanupConnection(id));
+			.finally(() => this.#cleanupConnection(id, conn));
 		this.#dispatchQueues.set(id, next);
 		return next;
 	}
 
-	#cleanupConnection(id: string): void {
+	#cleanupConnection(id: string, conn: ShovelWebSocketConnection | null): void {
+		if (conn) liveConnections.get(this.ctx.id.toString())?.delete(conn);
+		this.#queueLimit.clear(id);
 		this.#connections.delete(id);
 		this.#dispatchQueues.delete(id);
 		this.#persistedChannels.delete(id);

@@ -1191,3 +1191,93 @@ test("a rejected websocketopen doesn't hold up messages", async () => {
 	expect(order).toEqual(["message 1"]);
 	expect(unhandled).toEqual([]);
 });
+
+describe("A listener that throws", () => {
+	test("doesn't escape from a websocket event", async () => {
+		const registration = await setupScope();
+		const {relay, sends} = createMockRelay();
+		addShovelListener("fetch", (event: any) => event.upgradeWebSocket());
+		for (const type of ["websocketopen", "websocketclose"] as const) {
+			addShovelListener(type, () => {
+				throw new Error(type);
+			});
+		}
+		addShovelListener("websocketmessage", (event: any) => {
+			event.source.send(JSON.parse(event.data).text);
+		});
+		const conn = await accept(registration, relay);
+		await dispatchWebSocketOpen(registration, conn);
+		await dispatchWebSocketMessage(registration, conn, "not json");
+		await dispatchWebSocketMessage(registration, conn, `{"text": "hi"}`);
+		await dispatchWebSocketClose(registration, conn, 1000, "", true);
+		expect(sends.map((s) => s.data)).toEqual(["hi"]);
+	});
+
+	test("fails a fetch event nothing answered", async () => {
+		const registration = await setupScope();
+		addShovelListener("fetch", () => {
+			throw new Unauthorized("bad token");
+		});
+		await expect(
+			dispatchFetchEvent(registration, new Request("http://localhost/")),
+		).rejects.toThrow("bad token");
+	});
+
+	test("doesn't replace an answer already given", async () => {
+		const registration = await setupScope();
+		addShovelListener("fetch", (event: any) => {
+			event.respondWith(new Response("ok"));
+			throw new Error("too late");
+		});
+		const {response} = await dispatchFetchEvent(
+			registration,
+			new Request("http://localhost/"),
+		);
+		expect(await response!.text()).toBe("ok");
+	});
+});
+
+test("messages for a closed connection are dropped, including queued ones", async () => {
+	const registration = await setupScope();
+	const {relay} = createMockRelay();
+	const seen: unknown[] = [];
+	addShovelListener("fetch", (event: any) => event.upgradeWebSocket());
+	addShovelListener("websocketmessage", (event: any) => {
+		seen.push(event.data);
+		if (event.data === "bad") event.source.close(1008, "banned");
+	});
+	const conn = await accept(registration, relay);
+	const dispatch = createOrderedDispatch();
+	for (const data of ["ok", "bad", "queued"]) {
+		dispatch.enqueueMessage(registration, conn, data);
+	}
+	await dispatch.drain();
+	dispatch.enqueueMessage(registration, conn, "later");
+	await dispatch.drain();
+	expect(seen).toEqual(["ok", "bad"]);
+});
+
+test("too many messages waiting closes the connection with 1013", async () => {
+	const registration = await setupScope();
+	const {relay, closes} = createMockRelay();
+	const seen: number[] = [];
+	addShovelListener("fetch", (event: any) => event.upgradeWebSocket());
+	addShovelListener("websocketmessage", (event: any) => {
+		seen.push(event.data.length);
+	});
+	const conn = await accept(registration, relay);
+	const dispatch = createOrderedDispatch();
+	let opened!: () => void;
+	dispatch.enqueue(conn.id, () => new Promise<void>((r) => (opened = r)));
+	const megabyte = "x".repeat(1024 * 1024);
+	for (let i = 0; i < 15; i++) {
+		dispatch.enqueueMessage(registration, conn, megabyte);
+	}
+	expect(closes).toEqual([]);
+	dispatch.enqueueMessage(registration, conn, megabyte);
+	expect(closes.map((c) => c.code)).toEqual([1013]);
+	await Promise.resolve();
+	opened();
+	await dispatch.drain();
+	expect(seen).toEqual([]);
+});

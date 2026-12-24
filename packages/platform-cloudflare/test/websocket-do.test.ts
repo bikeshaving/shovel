@@ -40,10 +40,12 @@ class FakeSocket {
 	attachment: unknown;
 	sent: unknown[];
 	closed: {code: number; reason: string} | null;
+	readyState: number;
 	constructor(attachment?: unknown) {
 		this.attachment = attachment;
 		this.sent = [];
 		this.closed = null;
+		this.readyState = WebSocket.OPEN;
 	}
 	serializeAttachment(value: unknown): void {
 		const size = JSON.stringify(value).length;
@@ -60,6 +62,7 @@ class FakeSocket {
 	}
 	close(code: number, reason: string): void {
 		this.closed = {code, reason};
+		this.readyState = WebSocket.CLOSING;
 	}
 }
 
@@ -204,6 +207,42 @@ test("a woken DO rebuilds connections from their attachments", async () => {
 		reason: "Connection data too large",
 	});
 	await durableObject.webSocketClose(socket as any, 1011, "", true);
+	publisher.close();
+});
+
+test("a client the app closed isn't heard, even after hibernation", async () => {
+	const seen: unknown[] = [];
+	listen("websocketmessage", (event) => {
+		seen.push(event.data);
+		if (event.data === "bad") event.source.close(1008, "banned");
+	});
+	const durableObject = createDO();
+	const server = await upgrade(durableObject, {});
+	await durableObject.webSocketMessage(server as any, "bad");
+	await durableObject.webSocketMessage(server as any, "more");
+	const woken = createDO([server]);
+	await woken.webSocketMessage(server as any, "and more");
+	expect(seen).toEqual(["bad"]);
+	await woken.webSocketClose(server as any, 1008, "banned", true);
+});
+
+test("waking again in the same isolate leaves no listeners behind", async () => {
+	const socket = new FakeSocket({
+		id: "conn-again",
+		url: "http://localhost/ws",
+		data: null,
+		subscribedChannels: ["room:again"],
+	});
+	let durableObject!: ReturnType<typeof createDO>;
+	for (let i = 0; i < 3; i++) {
+		durableObject = createDO([socket]);
+		await durableObject.webSocketMessage(socket as any, "wake");
+	}
+	const publisher = new ShovelBroadcastChannel("room:again");
+	publisher.postMessage("once");
+	await tick();
+	expect(socket.sent).toEqual(["once"]);
+	await durableObject.webSocketClose(socket as any, 1000, "", true);
 	publisher.close();
 });
 

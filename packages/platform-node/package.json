@@ -25,7 +25,7 @@
     "@b9g/node-webworker": "workspace:*",
     "@b9g/platform": "workspace:*",
     "@logtape/logtape": "^2.0.0",
-    "ws": "^8.18.0"
+    "ws": "^8.21.1"
   },
   "devDependencies": {
     "@b9g/libuild": "^0.1.18",

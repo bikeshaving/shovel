@@ -25,7 +25,6 @@ import {
 	dispatchFetchEvent,
 	dispatchRequest,
 	dispatchWebSocketOpen,
-	dispatchWebSocketMessage,
 	dispatchWebSocketClose,
 	isWebSocketUpgradeRequest,
 	kBindRelay,
@@ -44,6 +43,13 @@ const logger = getLogger(["shovel", "platform", "bun", "websocket"]);
  * is Bun's default, written out because the Node adapter matches it.
  */
 const MAX_MESSAGE_SIZE = 16 * 1024 * 1024;
+
+/**
+ * How much may be waiting to go out on a connection, in bytes. A client that
+ * stops reading is disconnected when more is sent to it after that, as on
+ * Node. (Bun's default is to drop messages without a word after 1 MiB.)
+ */
+const MAX_BUFFERED_AMOUNT = 16 * 1024 * 1024;
 
 /**
  * Per-WebSocket attachment data stored on `ServerWebSocket.data`.
@@ -83,6 +89,8 @@ export function createBunPoolWebSocketAdapter(pool: {
 	fetch: (request: Request, server: any) => Promise<Response | undefined>;
 	websocket: {
 		maxPayloadLength: number;
+		backpressureLimit: number;
+		closeOnBackpressureLimit: boolean;
 		open(ws: any): void;
 		message(ws: any, message: string | Buffer): void;
 		close(ws: any, code: number, reason: string): void;
@@ -161,6 +169,8 @@ export function createBunPoolWebSocketAdapter(pool: {
 
 	const websocket = {
 		maxPayloadLength: MAX_MESSAGE_SIZE,
+		backpressureLimit: MAX_BUFFERED_AMOUNT,
+		closeOnBackpressureLimit: true,
 		open(ws: any) {
 			const data = ws.data as BunWebSocketData;
 			liveSockets.set(data.connectionId, ws);
@@ -228,6 +238,8 @@ export function createBunWebSocketServer(
 	fetch: (request: Request, server: any) => Promise<Response | undefined>;
 	websocket: {
 		maxPayloadLength: number;
+		backpressureLimit: number;
+		closeOnBackpressureLimit: boolean;
 		open(ws: any): void;
 		message(ws: any, message: string | Buffer): void;
 		close(ws: any, code: number, reason: string): void;
@@ -243,6 +255,7 @@ export function createBunWebSocketServer(
 	>();
 	const {
 		enqueue: enqueueDispatch,
+		enqueueMessage,
 		release: releaseDispatch,
 		drain: drainDispatch,
 	} = createOrderedDispatch();
@@ -285,24 +298,30 @@ export function createBunWebSocketServer(
 			return response ?? new Response("Upgrade Required", {status: 426});
 		}
 
-		connections.set(conn.id, {conn, ws: null});
-
 		// Carry any Set-Cookie values the handler added via cookieStore onto
 		// the 101 handshake. Bun's `server.upgrade` accepts a `headers` option
 		// whose values are attached to the upgrade response.
 		const upgradeHeaders = new Headers();
 		if (event.cookieStore.hasChanges()) {
-			for (const sc of event.cookieStore.getSetCookieHeaders()) {
+			let setCookies: string[];
+			try {
+				setCookies = event.cookieStore.getSetCookieHeaders();
+			} catch (err) {
+				// A cookie that can't be encoded, such as half a surrogate pair
+				// cut from client input
+				return errorToResponse(err);
+			}
+			for (const sc of setCookies) {
 				try {
 					upgradeHeaders.append("Set-Cookie", sc);
 				} catch (_err) {
 					// Headers.append throws on CR/LF-bearing values. Dropping the
-					// cookie beats rejecting the upgrade: an uncaught throw here
-					// would leave the just-registered connection leaking.
+					// cookie beats rejecting the upgrade.
 					logger.warn("Dropping invalid Set-Cookie on upgrade");
 				}
 			}
 		}
+		connections.set(conn.id, {conn, ws: null});
 		// Bun.serve.upgrade returns a boolean; we also store a small attachment
 		// that the websocket.open callback will read to find the runtime conn.
 		const ok = server.upgrade(request, {
@@ -323,6 +342,8 @@ export function createBunWebSocketServer(
 
 	const websocket = {
 		maxPayloadLength: MAX_MESSAGE_SIZE,
+		backpressureLimit: MAX_BUFFERED_AMOUNT,
+		closeOnBackpressureLimit: true,
 		open(ws: any) {
 			const data = ws.data as BunWebSocketData;
 			const entry = connections.get(data.connectionId);
@@ -362,9 +383,7 @@ export function createBunWebSocketServer(
 				const view = message as Uint8Array;
 				payload = toArrayBuffer(view);
 			}
-			enqueueDispatch(entry.conn.id, () =>
-				dispatchWebSocketMessage(registration, entry.conn, payload),
-			);
+			enqueueMessage(registration, entry.conn, payload);
 		},
 		close(ws: any, code: number, reason: string) {
 			const data = ws.data as BunWebSocketData;

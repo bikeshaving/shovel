@@ -59,13 +59,13 @@ self.addEventListener(
 	"websocketmessage",
 	(event: WebSocketMessageEvent<User>) => {
 		// Parse the inbound text. If it's a chat message, fan it out to the room.
-		let payload: {text?: string} = {};
+		let payload: {text?: string} | null = null;
 		try {
-			payload = typeof event.data === "string" ? JSON.parse(event.data) : {};
+			payload = typeof event.data === "string" ? JSON.parse(event.data) : null;
 		} catch (_err) {
 			return;
 		}
-		const text = String(payload.text ?? "").slice(0, 500);
+		const text = String(payload?.text ?? "").slice(0, 500);
 		if (!text) return;
 
 		const {name} = event.source.data;

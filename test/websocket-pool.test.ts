@@ -63,6 +63,17 @@ self.addEventListener("websocketopen", async (event) => {
 
 self.addEventListener("websocketmessage", (event) => {
 	events.push("message " + event.source.data.tag + " " + event.data);
+	if (event.data === "flood") {
+		const chunk = new Uint8Array(1024 * 1024);
+		const timer = setInterval(() => event.source.send(chunk.buffer), 5);
+		setTimeout(() => clearInterval(timer), 3000);
+		return;
+	}
+	if (event.data === "ban") {
+		event.source.close(1008, "banned");
+		return;
+	}
+	if (event.data === "throw") throw new Error("handler threw");
 	event.source.send("echo: " + event.data);
 });
 
@@ -175,8 +186,74 @@ async function abortHandshake(port: number, path: string, ms: number) {
 	socket.destroy();
 }
 
+/** Open a raw connection that never answers a close frame. */
+async function rawConnect(port: number, path: string) {
+	const socket = Net.connect(port, "127.0.0.1");
+	socket.on("error", () => {});
+	socket.write(
+		`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n` +
+			Object.entries(HANDSHAKE)
+				.map(([k, v]) => `${k}: ${v}\r\n`)
+				.join("") +
+			"\r\n",
+	);
+	await new Promise((resolve) => socket.once("data", resolve));
+	return {
+		socket,
+		/** Send a short text frame, masked with zeros. */
+		send(text: string) {
+			socket.write(
+				Buffer.concat([
+					Buffer.from([0x81, 0x80 | text.length, 0, 0, 0, 0]),
+					Buffer.from(text),
+				]),
+			);
+		},
+	};
+}
+
 /** Tests shared by both supervisors. */
 function sharedTests(server: () => {base: string; port: number}) {
+	test("a client that stops reading is disconnected", async () => {
+		const {base, port} = server();
+		const client = await rawConnect(port, "/ws?tag=stalled");
+		client.send("flood");
+		client.socket.pause();
+		const deadline = Date.now() + 5000;
+		while (Date.now() < deadline) {
+			if ((await events(base)).includes("close stalled")) break;
+			await sleep(100);
+		}
+		expect(await events(base)).toContain("close stalled");
+		client.socket.destroy();
+	}, 10000);
+
+	test("a client the app closed is no longer heard", async () => {
+		const {base, port} = server();
+		const client = await rawConnect(port, "/ws?tag=banned");
+		client.send("ban");
+		client.send("spam");
+		await sleep(200);
+		client.send("more");
+		await sleep(200);
+		expect(
+			(await events(base)).filter((e) => e.startsWith("message banned")),
+		).toEqual(["message banned ban"]);
+		client.socket.destroy();
+	}, 10000);
+
+	test("a handler that throws doesn't take the server down", async () => {
+		const {base} = server();
+		const ws = await connect(`${base.replace("http", "ws")}/ws?tag=throws`);
+		ws.send("throw");
+		const echoed = nextMessage(ws);
+		ws.send("still here");
+		expect(await echoed).toBe("echo: still here");
+		const done = closed(ws);
+		ws.close();
+		await done;
+	}, 10000);
+
 	test("only a page on the server's own origin can connect by default", async () => {
 		const {base} = server();
 		const {status} = await rejectedHandshake(`${base}/ws?tag=evil`, {

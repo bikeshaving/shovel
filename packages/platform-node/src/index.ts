@@ -35,6 +35,7 @@ import {
 	type ShovelConfig,
 } from "@b9g/platform/runtime";
 import {buildRequestURL} from "./_request-url.js";
+import {writeBody} from "./_body.js";
 import {attachNodePoolWebSocketHandler} from "./_websocket.js";
 // Re-exported so the generated worker can import the WebSocket adapter from
 // this package's main entry — keeps the adapter module itself internal
@@ -401,17 +402,8 @@ export class NodePlatform {
 
 				// Stream response body
 				if (response.body) {
-					const reader = response.body.getReader();
-					const pump = async () => {
-						const {done, value} = await reader.read();
-						if (done) {
-							res.end();
-						} else {
-							res.write(value);
-							await pump();
-						}
-					};
-					await pump();
+					await writeBody(res, response.body);
+					res.end();
 				} else {
 					res.end();
 				}

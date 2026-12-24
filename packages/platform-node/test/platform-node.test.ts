@@ -1,4 +1,5 @@
 import {test, expect, describe, beforeEach, afterEach, mock} from "bun:test";
+import * as Net from "node:net";
 import {NodePlatform} from "../src/index.js";
 import {tmpdir} from "os";
 import {join} from "path";
@@ -301,4 +302,43 @@ describe("NodePlatform", () => {
 
 		expect((customPlatform as any).options.cwd).toBe(customCwd);
 	});
+});
+
+describe("Streaming responses", () => {
+	test("read no faster than the client, and stop when it leaves", async () => {
+		let produced = 0;
+		let cancelled!: () => void;
+		const cancel = new Promise<void>((resolve) => (cancelled = resolve));
+		const chunk = new Uint8Array(64 * 1024);
+		const platform = new NodePlatform({port: 0, host: "127.0.0.1"});
+		const server = platform.createServer(
+			async () =>
+				new Response(
+					new ReadableStream({
+						pull(controller) {
+							produced += chunk.length;
+							controller.enqueue(chunk);
+						},
+						cancel: cancelled,
+					}),
+				),
+		);
+		await server.listen();
+		try {
+			const socket = Net.connect(server.address().port, "127.0.0.1");
+			socket.on("error", () => {});
+			socket.write("GET / HTTP/1.1\r\nHost: a.test\r\n\r\n");
+			await new Promise((resolve) => socket.once("data", resolve));
+			socket.pause();
+			await new Promise((resolve) => setTimeout(resolve, 300));
+			const stalled = produced;
+			await new Promise((resolve) => setTimeout(resolve, 200));
+			expect(produced).toBe(stalled);
+			expect(produced).toBeLessThan(64 * 1024 * 1024);
+			socket.destroy();
+			await cancel;
+		} finally {
+			await server.close();
+		}
+	}, 5000);
 });
