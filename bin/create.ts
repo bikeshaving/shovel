@@ -6,6 +6,7 @@ import {intro, outro, text, select, confirm, spinner} from "@clack/prompts";
 import {mkdir, writeFile} from "fs/promises";
 import {join, resolve} from "path";
 import {existsSync} from "fs";
+import {computeDesired, scaffoldToml} from "../src/utils/wrangler.js";
 
 interface ProjectConfig {
 	name: string;
@@ -501,17 +502,18 @@ dist/
 `;
 	await writeFile(join(projectPath, ".gitignore"), gitignore);
 
-	// Create wrangler.toml for Cloudflare projects
+	// Create wrangler.toml for Cloudflare projects, with everything
+	// `shovel build` checks for
 	if (config.platform === "cloudflare") {
-		const wranglerToml = `name = "${config.name}"
-main = "dist/server/worker.js"
-compatibility_date = "2024-09-23"
-compatibility_flags = ["nodejs_compat"]
-
-[assets]
-directory = "./dist/public"
-`;
-		await writeFile(join(projectPath, "wrangler.toml"), wranglerToml);
+		const desired = computeDesired({
+			configDir: projectPath,
+			outDir: join(projectPath, "dist"),
+			assetsDirectory: true,
+		});
+		await writeFile(
+			join(projectPath, "wrangler.toml"),
+			scaffoldToml(desired, config.name),
+		);
 	}
 }
 

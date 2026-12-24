@@ -54,7 +54,7 @@ npx @b9g/shovel develop src/server.ts
 # Build for production
 npx @b9g/shovel build src/server.ts --platform=node
 npx @b9g/shovel build src/server.ts --platform=bun
-npx @b9g/shovel build src/server.ts --platform=cloudflare
+npx @b9g/shovel build src/server.ts --platform=cloudflare --save  # also fills in wrangler config
 ```
 
 ## Documentation

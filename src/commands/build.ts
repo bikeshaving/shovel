@@ -2,13 +2,19 @@
  * Production build system for Shovel apps
  * Creates self-contained, directly executable production builds
  */
-import {resolve, join, dirname, basename} from "path";
+import {resolve, join, dirname, basename, relative} from "path";
 import {getLogger} from "@logtape/logtape";
 import {resolvePlatform} from "@b9g/platform";
-import {readFile, writeFile} from "fs/promises";
+import {readdir, readFile, realpath, writeFile} from "fs/promises";
 import type * as ESBuild from "esbuild";
 
 import {ServerBundler} from "../utils/bundler.js";
+import {
+	computeDesired,
+	findWranglerConfig,
+	syncWranglerConfig,
+	usesAssetsDirectory,
+} from "../utils/wrangler.js";
 import {findProjectRoot, findWorkspaceRoot} from "../utils/project.js";
 import {loadPlatformModule} from "../utils/platform.js";
 import type {ProcessedShovelConfig} from "../utils/config.js";
@@ -276,11 +282,92 @@ async function generateExecutablePackageJSON(platform: string) {
 }
 
 /**
+ * Compare wrangler config with the build output and log what's missing,
+ * writing it with `save`.
+ */
+async function reportWranglerConfig({
+	projectRoot,
+	outDir,
+	platformModule,
+	config,
+	save,
+}: {
+	projectRoot: string;
+	outDir: string;
+	platformModule: PlatformModule;
+	config: ProcessedShovelConfig;
+	save: boolean;
+}): Promise<void> {
+	const userDirectories = config.directories ?? {};
+	const publicFiles = await readdir(join(outDir, "public"));
+	const configPath = findWranglerConfig(projectRoot);
+	const result = syncWranglerConfig({
+		projectRoot,
+		configPath,
+		desired: computeDesired({
+			configDir: configPath ? dirname(configPath) : projectRoot,
+			outDir,
+			assetsDirectory: usesAssetsDirectory(
+				platformModule.getDefaults().directories ?? {},
+				userDirectories,
+			),
+			// The platform always maps "public" to ASSETS, which says nothing
+			// about whether this worker has any assets.
+			assetsRequired:
+				publicFiles.length > 0 || usesAssetsDirectory({}, userDirectories),
+		}),
+		save,
+	});
+
+	const additions = result.actions.filter((a) => a.kind === "add");
+	const notices = result.actions.filter((a) => a.kind === "notice");
+	const configName = relative(projectRoot, result.path);
+
+	if (result.wrote) {
+		logger.info(
+			result.created
+				? "Created {config}"
+				: "Updated {config} with {count} setting(s)",
+			{config: configName, count: additions.length},
+		);
+		for (const action of additions) {
+			logger.info("  + {change}", {change: action.description});
+		}
+	} else if (additions.length > 0) {
+		if (result.created && !result.blocked) {
+			logger.warn(
+				"No wrangler config found. Run with --save to create {config}:",
+				{config: configName},
+			);
+		} else if (result.blocked) {
+			logger.warn(
+				"{config} is missing settings this build needs. --save can't add them because {reason}; add them yourself:",
+				{config: configName, reason: result.blocked},
+			);
+		} else {
+			logger.warn(
+				"{config} is missing settings this build needs (--save to apply):",
+				{config: configName},
+			);
+		}
+		for (const action of additions) {
+			logger.warn("  + {change}", {change: action.description});
+		}
+	}
+	for (const action of notices) {
+		logger.warn("{config}: {notice}", {
+			config: configName,
+			notice: action.description,
+		});
+	}
+}
+
+/**
  * CLI command wrapper for buildForProduction
  */
 export async function buildCommand(
 	entrypoint: string,
-	options: {platform?: string; lifecycle?: boolean | string},
+	options: {platform?: string; lifecycle?: boolean | string; save?: boolean},
 	config: ProcessedShovelConfig,
 ) {
 	// Use same platform resolution as develop command
@@ -306,6 +393,28 @@ export async function buildCommand(
 		userBuildConfig: config.build,
 		lifecycle: lifecycleOption,
 	});
+
+	// Cloudflare deploys read wrangler config; keep it in step with the build
+	// output. Missing keys are reported (or written with --save); values the
+	// user set are never changed.
+	if (platform === "cloudflare") {
+		await reportWranglerConfig({
+			// cwd, and so outDir, has its symlinks resolved; an absolute
+			// entrypoint may not.
+			projectRoot: await realpath(
+				findProjectRoot(dirname(resolve(entrypoint))),
+			),
+			outDir: resolve("dist"),
+			platformModule,
+			config,
+			save: Boolean(options.save),
+		});
+	} else if (options.save) {
+		logger.warn(
+			"--save only applies to the cloudflare platform; nothing to save for {platform}",
+			{platform},
+		);
+	}
 
 	// Run lifecycle if requested
 	// --lifecycle [stage] runs the ServiceWorker lifecycle

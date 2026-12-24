@@ -6,6 +6,7 @@ import {spawnSync} from "child_process";
 import {join} from "path";
 import {mkdtempSync, readFileSync, existsSync, rmSync, copyFileSync} from "fs";
 import {tmpdir} from "os";
+import {computeDesired, syncWranglerConfig} from "../src/utils/wrangler.js";
 
 /**
  * Tests for create-shovel CLI
@@ -424,3 +425,32 @@ for (const combo of ALL_COMBOS) {
 		);
 	});
 }
+
+describe("cloudflare platform", () => {
+	const project = generateProject({
+		template: "hello-world",
+		framework: "vanilla",
+		platform: "cloudflare",
+	});
+	afterAll(() => rmSync(project.tempDir, {recursive: true, force: true}));
+
+	test("wrangler.toml has everything a build checks for", () => {
+		expect(project.exitCode).toBe(0);
+		const toml = project.readFile("wrangler.toml");
+		expect(toml).toContain('name = "test-app"');
+		expect(toml).toContain('binding = "ASSETS"');
+		expect(toml).toContain('html_handling = "none"');
+
+		const result = syncWranglerConfig({
+			projectRoot: project.projectDir,
+			desired: computeDesired({
+				configDir: project.projectDir,
+				outDir: join(project.projectDir, "dist"),
+				assetsDirectory: true,
+			}),
+			save: false,
+		});
+		expect(result.created).toBe(false);
+		expect(result.actions).toEqual([]);
+	});
+});

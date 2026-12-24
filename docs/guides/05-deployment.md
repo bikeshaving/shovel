@@ -204,19 +204,51 @@ Output structure:
 ```
 dist/
 ├── server/
-│   └── server.js      # Single bundled worker
+│   └── worker.js      # Single bundled worker
 └── public/            # Static assets
 ```
 
-### wrangler.toml
+### Wrangler config
+
+Deploying needs a wrangler config that points at the build output. `--save` creates a `wrangler.toml`, or adds the missing settings to the config you have:
+
+```bash
+shovel build src/server.ts --platform cloudflare --save
+```
+
+Without `--save`, the build only warns about what is missing. The settings are:
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `main` | `dist/server/worker.js` | The built worker |
+| `compatibility_date` | `2024-09-23` | The first date with full `nodejs_compat` |
+| `compatibility_flags` | `["nodejs_compat"]` | Shovel uses `AsyncLocalStorage` |
+| `assets.directory` | `dist/public/` | Static assets |
+| `assets.binding` | `ASSETS` | Lets the worker read the `public` directory |
+| `assets.html_handling` | `none` | Keeps `.html` files readable under their own names |
+| `assets.run_worker_first` | `true` | Runs your middleware for static files too |
+
+`--save` only fills gaps: a value you set is never changed, and comments and formatting are kept. Like wrangler, it reads `wrangler.json`, then `wrangler.jsonc`, then `wrangler.toml`, including in parent directories, but it only edits a file in the project itself. If it can't edit a file safely, it leaves it alone and lists what to add. The `assets` settings are skipped if your worker has no static assets.
+
+With `html_handling = "none"`, Cloudflare no longer serves `about.html` at `/about` or `index.html` at `/`; those requests go to your worker. Set another value if you want Cloudflare's behavior instead.
+
+With `run_worker_first = true`, every request goes through your app, as on Node and Bun: authentication and other middleware cover static files, and the [assets middleware](./04-assets.md) serves them. With `false`, Cloudflare serves any file in `dist/public/` by itself, which saves a worker request but **skips your middleware**. Only use it if every file there is public.
+
+If your config already has an `[assets]` table with a `directory`, `--save` doesn't add these last two settings, because they would change how your files are served. The build tells you about them instead.
+
+Add your own bindings to the same file:
 
 ```toml
 name = "my-app"
-main = "dist/server/server.js"
-compatibility_date = "2024-01-01"
+main = "dist/server/worker.js"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
 
-[site]
-bucket = "./dist/public"
+[assets]
+directory = "dist/public/"
+binding = "ASSETS"
+html_handling = "none"
+run_worker_first = true
 
 [[d1_databases]]
 binding = "DB"

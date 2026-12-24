@@ -68,6 +68,7 @@ shovel build <entrypoint> [options]
 | Option | Description | Default |
 |--------|-------------|---------|
 | `--platform <name>` | Target platform | Auto-detected |
+| `--save` | Add missing settings to the wrangler config (Cloudflare only) | - |
 | `--lifecycle [stage]` | Run lifecycle events | - |
 
 ### Examples
@@ -75,8 +76,13 @@ shovel build <entrypoint> [options]
 ```bash
 shovel build src/server.ts
 shovel build src/server.ts --platform cloudflare
+shovel build src/server.ts --platform cloudflare --save
 shovel build src/server.ts --lifecycle
 ```
+
+### Wrangler config
+
+A Cloudflare build compares your wrangler config with what the build output needs and warns about missing settings. `--save` writes them, or creates a `wrangler.toml` if there is no config. It never changes a value you set, and it keeps comments and formatting. See [Deployment](../guides/05-deployment.md#wrangler-config).
 
 ### Output
 
@@ -96,7 +102,7 @@ Cloudflare:
 ```
 dist/
 ├── server/
-│   └── server.js
+│   └── worker.js
 └── public/
 ```
 
