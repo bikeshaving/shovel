@@ -29,6 +29,9 @@ npm install @b9g/platform-bun
 
 # For Cloudflare Workers
 npm install @b9g/platform-cloudflare
+
+# For browser Service Workers
+npm install @b9g/platform-web
 ```
 
 ## Quick Start

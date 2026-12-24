@@ -26,6 +26,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint --ext .js,.jsx,.ts,.tsx .",
     "lint:fix": "eslint --ext .js,.jsx,.ts,.tsx . --fix",
+    "test:e2e:web": "bun test --timeout 30000 ./packages/platform-web/test/e2e/service-worker.e2e.ts",
     "prepare": "bash scripts/setup-wpt.sh",
     "prepublishOnly": "echo 'ERROR: Cannot publish from root directory. Use libuild publish instead.' && exit 1"
   },
@@ -39,6 +40,7 @@
     "@b9g/platform-bun": "workspace:*",
     "@b9g/platform-cloudflare": "workspace:*",
     "@b9g/platform-node": "workspace:*",
+    "@b9g/platform-web": "workspace:*",
     "@clack/prompts": "^0.7.0",
     "@logtape/logtape": "^2.0.0",
     "commander": "^13.1.0",

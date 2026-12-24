@@ -164,7 +164,7 @@ export async function buildForProduction({
 		logBundleSizes(metafile);
 	}
 
-	// Report the main entry point (supervisor for Node/Bun, worker for Cloudflare)
+	// Report the main entry point (supervisor for Node/Bun, worker for Cloudflare and web)
 	logger.info("Build complete: {path}", {
 		path: outputs.supervisor || outputs.worker,
 	});
@@ -267,6 +267,9 @@ async function generateExecutablePackageJSON(platform: string) {
 				break;
 			case "cloudflare":
 				packageJSON.dependencies["@b9g/platform-cloudflare"] = "^0.1.0";
+				break;
+			case "web":
+				packageJSON.dependencies["@b9g/platform-web"] = "^0.1.0";
 				break;
 			default:
 				// Generic platform dependencies
@@ -381,6 +384,12 @@ export async function buildCommand(
 		if (stage !== "install" && stage !== "activate") {
 			throw new Error(
 				`Invalid lifecycle stage: ${stage}. Must be "install" or "activate".`,
+			);
+		}
+		if (platform === "web") {
+			throw new Error(
+				"--lifecycle is not supported on the web platform: " +
+					"the browser runs install and activate when it installs the worker.",
 			);
 		}
 		lifecycleOption = {stage};

@@ -88,7 +88,7 @@ Shovel takes care of single file bundle requirements, and transpiling JSX/TypeSc
 Same code, any runtime, any rendering strategy:
 
 - **Server runtimes**: Node.js, Bun, Cloudflare Workers
-- **Browser ServiceWorkers**: The same app can run as a PWA
+- **Browser ServiceWorkers**: The same app can run as a PWA, with `--platform web` ([limits](packages/platform-web/README.md#limits))
 - **Universal rendering**: Dynamic, static, or client-side
 
 The core abstraction is the **ServiceWorker-style storage pattern**. Globals provide a consistent API for common web concerns:
@@ -153,6 +153,7 @@ At build time, Shovel:
 Assets are served via the platform's best option:
 - **Node/Bun**: Static file middleware or directory storage
 - **Cloudflare**: Workers Assets (edge-cached, zero config)
+- **Web**: Stored in the browser's Cache API when the worker is installed
 
 ## Configuration
 
@@ -404,6 +405,7 @@ console.log(config.port); // Resolved value
 | `@b9g/platform-node` | Node.js adapter |
 | `@b9g/platform-bun` | Bun adapter |
 | `@b9g/platform-cloudflare` | Cloudflare Workers adapter |
+| `@b9g/platform-web` | Browser Service Worker adapter |
 | `@b9g/match-pattern` | URLPattern with extensions (100% WPT) |
 
 ## License

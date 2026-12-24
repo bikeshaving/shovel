@@ -8,6 +8,8 @@
 
 Global `cookieStore` available in ServiceWorker code.
 
+With `--platform web` the global only works before the first `await` in a request. Use `event.cookieStore` there. See [`@b9g/platform-web`](https://github.com/bikeshaving/shovel/tree/main/packages/platform-web#limits).
+
 ### get(name: string): Promise\<CookieListItem | null\>
 
 Gets a cookie by name.

@@ -78,6 +78,7 @@ shovel build src/server.ts
 shovel build src/server.ts --platform cloudflare
 shovel build src/server.ts --platform cloudflare --save
 shovel build src/server.ts --lifecycle
+shovel build src/server.ts --platform web
 ```
 
 ### Wrangler config
@@ -106,9 +107,18 @@ dist/
 └── public/
 ```
 
+Web:
+
+```
+dist/
+├── server/
+│   └── worker.js
+└── public/
+```
+
 ### --lifecycle
 
-Runs ServiceWorker lifecycle events without starting server.
+Runs ServiceWorker lifecycle events without starting server. Not supported with `--platform web`, where the browser runs them.
 
 | Stage | Events |
 |-------|--------|

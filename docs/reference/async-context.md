@@ -104,6 +104,12 @@ level.run(1, () => {
 
 ---
 
+## Browsers
+
+With `--platform web`, a value is only visible until the first `await` in `run()`, unless the browser has a native `AsyncContext`. After that `get()` returns the default value. See [`@b9g/platform-web`](https://github.com/bikeshaving/shovel/tree/main/packages/platform-web#limits).
+
+---
+
 ## See Also
 
 - [Cookies](./cookies.md) - Request-scoped cookies

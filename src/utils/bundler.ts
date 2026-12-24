@@ -2,7 +2,7 @@
  * ESBuild bundler for Shovel apps.
  *
  * Provides a consistent API for building ServiceWorker apps:
- * - build() produces all entry points (supervisor + worker for Node/Bun, worker for Cloudflare)
+ * - build() produces all entry points (supervisor + worker for Node/Bun, worker for Cloudflare and web)
  * - Callers decide which output file to use based on their needs
  * - MODE (minify, sourcemaps) comes from config, not hardcoded per use case
  */
@@ -35,6 +35,32 @@ const logger = getLogger(["shovel", "build"]);
  * Node.js ESM require() shim for external CJS dependencies.
  */
 const REQUIRE_SHIM = `import{createRequire as __cR}from'module';const require=__cR(import.meta.url);`;
+
+/**
+ * Explains esbuild's top-level await errors, which name the file and line but
+ * talk about output formats.
+ */
+function topLevelAwaitPlugin(platform: string): ESBuild.Plugin {
+	return {
+		name: "top-level-await",
+		setup(build) {
+			build.onEnd((result) => {
+				if (!result.errors.some((e) => /top-level await/i.test(e.text))) return;
+				return {
+					errors: [
+						{
+							text:
+								`The "${platform}" platform does not support top-level await: ` +
+								"browsers reject it in a Service Worker. Do the work in an " +
+								'"install" or "activate" handler with event.waitUntil(), or ' +
+								"start it in a function and await its promise where it is used.",
+						},
+					],
+				};
+			});
+		},
+	};
+}
 
 /**
  * Options for creating a ServerBundler instance.
@@ -291,7 +317,12 @@ export class ServerBundler {
 
 		const isNodePlatform =
 			(platformESBuildConfig.platform ?? "node") === "node";
-		const requireShim = isNodePlatform ? REQUIRE_SHIM : "";
+		const format = platformESBuildConfig.format ?? "esm";
+		const banner = [
+			isNodePlatform ? REQUIRE_SHIM : "",
+			// Modules are strict, but esbuild doesn't keep that in other formats
+			format === "iife" ? '"use strict";' : "",
+		].join("");
 
 		// Build config from userBuildConfig (respects MODE from config/env)
 		const target = userBuildConfig?.target ?? "es2022";
@@ -347,6 +378,10 @@ export class ServerBundler {
 			),
 		];
 
+		if (format === "iife") {
+			plugins.push(topLevelAwaitPlugin(this.#options.platformModule.name));
+		}
+
 		if (watch) {
 			plugins.push(this.#createBuildNotifyPlugin(external));
 		}
@@ -354,7 +389,7 @@ export class ServerBundler {
 		const buildOptions: ESBuild.BuildOptions = {
 			entryPoints: esbuildEntryPoints,
 			bundle: true,
-			format: "esm",
+			format,
 			target,
 			platform: platformESBuildConfig.platform ?? "node",
 			outdir: `${outputDir}/server`,
@@ -374,12 +409,15 @@ export class ServerBundler {
 				__SHOVEL_OUTDIR__: JSON.stringify(outputDir),
 				__SHOVEL_GIT__: JSON.stringify(getGitSHA(this.#projectRoot)),
 			},
-			alias: userBuildConfig?.alias,
+			alias: {
+				...(platformESBuildConfig.alias ?? {}),
+				...(userBuildConfig?.alias ?? {}),
+			},
 			external,
 			sourcemap,
 			minify,
 			treeShaking,
-			...(requireShim && {banner: {js: requireShim}}),
+			...(banner && {banner: {js: banner}}),
 		};
 
 		applyJSXOptions(buildOptions, jsxOptions);

@@ -120,7 +120,7 @@ program
 		"Number of workers (default: CPU cores)",
 		DEFAULTS.WORKERS,
 	)
-	.option("--platform <name>", "Runtime platform (node, cloudflare, bun)")
+	.option("--platform <name>", "Runtime platform (node, bun, cloudflare, web)")
 	.action(async (entrypoint, options) => {
 		checkPlatformReexec(options);
 		const {developCommand} = await import("../src/commands/develop.ts");
@@ -149,7 +149,7 @@ program
 program
 	.command("build <entrypoint>")
 	.description("Build app for production")
-	.option("--platform <name>", "Runtime platform (node, cloudflare, bun)")
+	.option("--platform <name>", "Runtime platform (node, bun, cloudflare, web)")
 	.option(
 		"--save",
 		"Write missing wrangler config settings the build needs (Cloudflare); never changes values you set",
