@@ -29,7 +29,7 @@ const titleStyles = css`
 const subtitleStyles = css`
 	color: var(--text-muted);
 	font-size: clamp(1rem, 2.5vw, 1.25rem);
-	margin: 0.5rem 0 2rem;
+	margin: 0.5rem 0 1.5rem;
 `;
 
 const codeContainerStyles = css`
@@ -88,8 +88,9 @@ const commandStyles = css`
 `;
 
 const ctaStyles = css`
-	margin-top: 1rem;
 	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
 	gap: 1rem;
 
 	a {
@@ -100,12 +101,19 @@ const ctaStyles = css`
 		text-decoration: none;
 		font-size: 0.95rem;
 		border-radius: 4px;
+		white-space: nowrap;
 		&:hover {
 			background: var(--highlight-color);
 			color: var(--bg-color);
 			border-color: var(--highlight-color);
 		}
 	}
+`;
+
+const hubStyles = css`
+	color: var(--text-muted);
+	font-size: 0.85rem;
+	margin: 1rem 0 2rem;
 `;
 
 const serverCode = `import {Router} from "@b9g/router";
@@ -211,6 +219,14 @@ export default function Home({url}: ViewProps): Element {
 				<p class=${subtitleStyles}>
 					The portable meta-framework built on web standards
 				</p>
+				<div class=${ctaStyles}>
+					<a href="/guides/getting-started">Get Started</a>
+					<a href="https://github.com/bikeshaving/shovel">GitHub</a>
+					<a href="https://github.com/bikeshaving/shovel">★ Star on GitHub</a>
+				</div>
+				<p class=${hubStyles}>
+					A <a href="https://bikeshaving.org">Bike Shaving</a> project
+				</p>
 				<div class=${codeContainerStyles}>
 					<div class=${codeBlockStyles}>
 						<div class=${codeLabelStyles}>server.ts</div>
@@ -222,10 +238,6 @@ export default function Home({url}: ViewProps): Element {
 					</div>
 				</div>
 				<div class=${commandStyles}>$ <span>npm create shovel</span></div>
-				<div class=${ctaStyles}>
-					<a href="/guides/getting-started">Get Started</a>
-					<a href="https://github.com/bikeshaving/shovel">GitHub</a>
-				</div>
 			</div>
 			<${Raw} value=${timestampScript} />
 		<//Root>
