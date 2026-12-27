@@ -5,10 +5,11 @@
 shovel develop src/server.ts <span class="token parameter variable">--port</span> <span class="token number">8080</span>
 shovel develop src/server.ts <span class="token parameter variable">--host</span> <span class="token number">0.0</span>.0.0
 </code></pre><hr><h2 id="shovel-build">shovel build</h2><pre><code class="language-bash">shovel build <span class="token operator">&lt;</span>entrypoint<span class="token operator">></span> <span class="token punctuation">[</span>options<span class="token punctuation">]</span>
-</code></pre><h3 id="options-1">Options</h3><table><thead><tr><th>Option</th><th>Description</th><th>Default</th></tr></thead><tbody><tr><td><code>--platform &lt;name&gt;</code></td><td>Target platform</td><td>Auto-detected</td></tr><tr><td><code>--lifecycle [stage]</code></td><td>Run lifecycle events</td><td>-</td></tr></tbody></table><h3 id="examples-1">Examples</h3><pre><code class="language-bash">shovel build src/server.ts
+</code></pre><h3 id="options-1">Options</h3><table><thead><tr><th>Option</th><th>Description</th><th>Default</th></tr></thead><tbody><tr><td><code>--platform &lt;name&gt;</code></td><td>Target platform</td><td>Auto-detected</td></tr><tr><td><code>--save</code></td><td>Add missing settings to the wrangler config (Cloudflare only)</td><td>-</td></tr><tr><td><code>--lifecycle [stage]</code></td><td>Run lifecycle events</td><td>-</td></tr></tbody></table><h3 id="examples-1">Examples</h3><pre><code class="language-bash">shovel build src/server.ts
 shovel build src/server.ts <span class="token parameter variable">--platform</span> cloudflare
+shovel build src/server.ts <span class="token parameter variable">--platform</span> cloudflare <span class="token parameter variable">--save</span>
 shovel build src/server.ts <span class="token parameter variable">--lifecycle</span>
-</code></pre><h3 id="output">Output</h3><p>Node.js / Bun:</p><pre><code>dist<span class="token operator">/</span>
+</code></pre><h3 id="wrangler-config">Wrangler config</h3><p>A Cloudflare build compares your wrangler config with what the build output needs and warns about missing settings. <code>--save</code> writes them, or creates a <code>wrangler.toml</code> if there is no config. It never changes a value you set, and it keeps comments and formatting. See <a href="../guides/05-deployment.md#wrangler-config">Deployment</a>.</p><h3 id="output">Output</h3><p>Node.js / Bun:</p><pre><code>dist<span class="token operator">/</span>
 ├── server<span class="token operator">/</span>
 │   ├── worker<span class="token punctuation">.</span>js
 │   ├── server<span class="token punctuation">.</span>js
@@ -16,6 +17,6 @@ shovel build src/server.ts <span class="token parameter variable">--lifecycle</s
 └── <span class="token keyword">public</span><span class="token operator">/</span>
 </code></pre><p>Cloudflare:</p><pre><code>dist<span class="token operator">/</span>
 ├── server<span class="token operator">/</span>
-│   └── server<span class="token punctuation">.</span>js
+│   └── worker<span class="token punctuation">.</span>js
 └── <span class="token keyword">public</span><span class="token operator">/</span>
 </code></pre><h3 id="--lifecycle">--lifecycle</h3><p>Runs ServiceWorker lifecycle events without starting server.</p><table><thead><tr><th>Stage</th><th>Events</th></tr></thead><tbody><tr><td><code>install</code></td><td>install only</td></tr><tr><td><code>activate</code></td><td>install + activate (default)</td></tr></tbody></table><hr><h2 id="platform-detection">Platform Detection</h2><ol><li>CLI <code>--platform</code> option</li><li><code>platform</code> in <code>shovel.json</code></li><li>Cloudflare Workers environment</li><li>Runtime detection (<code>bun</code> or <code>node</code>)</li></ol><hr><h2 id="environment-variables">Environment Variables</h2><table><thead><tr><th>Variable</th><th>CLI Option</th></tr></thead><tbody><tr><td><code>PORT</code></td><td><code>--port</code></td></tr><tr><td><code>HOST</code></td><td><code>--host</code></td></tr><tr><td><code>WORKERS</code></td><td><code>--workers</code></td></tr><tr><td><code>PLATFORM</code></td><td><code>--platform</code></td></tr></tbody></table><hr><h2 id="see-also">See Also</h2><ul><li><a href="/api/shovel-json">shovel.json</a> - Configuration reference</li></ul></main></body></html>
