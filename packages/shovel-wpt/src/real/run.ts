@@ -15,13 +15,15 @@ export type Target =
 	"indexeddb:sqlite" |
 	"fs:memory" |
 	"fs:node" |
-	"cache:memory";
+	"cache:memory" |
+	"url:js";
 
 /** Where each api's tests live in the WPT checkout */
 export const DIRECTORIES = {
 	indexeddb: "IndexedDB",
 	fs: "fs",
 	cache: "service-workers/cache-storage",
+	url: "url",
 } as const;
 
 export interface SubtestResult {

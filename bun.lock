@@ -360,6 +360,13 @@
         "@b9g/libuild": "^0.1.18",
       },
     },
+    "packages/url": {
+      "name": "@b9g/url",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@b9g/libuild": "^0.1.20",
+      },
+    },
     "website": {
       "name": "shovel-website",
       "dependencies": {
@@ -511,6 +518,8 @@
     "@b9g/shovel": ["@b9g/shovel@0.2.2", "", { "dependencies": { "@b9g/async-context": "^0.2.0", "@b9g/cache": "^0.2.0", "@b9g/filesystem": "^0.1.8", "@b9g/http-errors": "^0.2.0", "@b9g/node-webworker": "^0.2.0", "@b9g/platform": "^0.1.15", "@b9g/platform-bun": "^0.1.13", "@b9g/platform-cloudflare": "^0.1.13", "@b9g/platform-node": "^0.1.15", "@clack/prompts": "^0.7.0", "@esbuild-plugins/node-globals-polyfill": "^0.2.3", "@esbuild-plugins/node-modules-polyfill": "^0.2.2", "@logtape/logtape": "^1.2.0", "commander": "^13.1.0", "esbuild": "^0.27.2", "mime": "^4.0.4", "zod": "^3.23.0" }, "bin": { "shovel": "bin/cli.js", "create-shovel": "bin/create.js", "cli": "bin/cli.js", "create": "bin/create.js" } }, "sha512-XvSvHpgF6wyVceqg8IheZgLDkWQu82JlWsWQHXTvlzuzgrtulzeSXWg9z4H2Wf/vplSIamUKdtgeXn68SrjIVw=="],
 
     "@b9g/shovel-wpt": ["@b9g/shovel-wpt@workspace:packages/shovel-wpt"],
+
+    "@b9g/url": ["@b9g/url@workspace:packages/url"],
 
     "@b9g/zen": ["@b9g/zen@0.1.6", "", { "dependencies": { "zod": "^4.0.0" }, "peerDependencies": { "better-sqlite3": "^11.0.0", "mysql2": "^3.0.0", "postgres": "^3.0.0" }, "optionalPeers": ["better-sqlite3", "mysql2", "postgres"] }, "sha512-vkw53wplqgjh33o3uFU3xRfpvk5GkQU0epmfurPOzK09LCS9hqXwF6CgpnhukTsy1uYPXxWMSVUCbEULzhnZVA=="],
 

@@ -1,0 +1,45 @@
+{
+  "name": "@b9g/url",
+  "version": "0.1.0",
+  "description": "A fast, WPT-compliant URL and URLSearchParams in plain JavaScript, with no dependencies.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "build": "libuild build --save",
+    "test": "bun test",
+    "prepublishOnly": "echo 'ERROR: Cannot publish from root directory. Use libuild publish instead.' && exit 1"
+  },
+  "keywords": [
+    "url",
+    "urlsearchparams",
+    "whatwg",
+    "idna",
+    "punycode",
+    "shovel"
+  ],
+  "devDependencies": {
+    "@b9g/libuild": "^0.1.20"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bikeshaving/shovel.git",
+    "directory": "packages/url"
+  },
+  "module": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./index": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./index.js": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    },
+    "./package.json": "./dist/package.json"
+  }
+}
