@@ -416,3 +416,38 @@ describe("URLPattern Spec Compliance", () => {
 		});
 	});
 });
+
+describe("URL-like input", () => {
+	const href = "http://a.example:81/p/12?f=j&g=1#h";
+
+	/** Not an instance of URL, as from another realm or implementation */
+	const like = (() => {
+		const {protocol, hostname, port, pathname, search, hash} = new URL(href);
+		return {href, protocol, hostname, port, pathname, search, hash};
+	})();
+
+	test("matches as the same URL does", () => {
+		const patterns = [
+			new MatchPattern("/p/:id&f=:f"),
+			new MatchPattern({pathname: "/p/:id", hash: "h", port: "81"}),
+			new MatchPattern("/q/:id"),
+			new URLPattern({pathname: "/p/:id", search: "f=:f&g=1"}),
+			new URLPattern({pathname: "/p/:id", hostname: "b.example"}),
+		];
+		for (const pattern of patterns) {
+			expect(pattern.test(like)).toBe(pattern.test(new URL(href)));
+			const expected = pattern.exec(new URL(href));
+			// inputs holds the very object that was passed
+			expect(pattern.exec(like)).toEqual(
+				expected && {...expected, inputs: [like]},
+			);
+		}
+		expect(patterns[0].exec(like)?.params).toEqual({id: "12", f: "j", g: "1"});
+	});
+
+	test("an object of URL parts is still one", () => {
+		expect(new MatchPattern("/p/:id").test({pathname: "/p/12"})).toBe(true);
+		const partial = {href, pathname: "/p/12"};
+		expect(new MatchPattern("/p/:id").test(partial)).toBe(true);
+	});
+});

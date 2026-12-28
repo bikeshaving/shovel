@@ -2208,10 +2208,42 @@ function compileURLPatternInit(
 	return result;
 }
 
+/** What matching reads from a URL. A URL from any implementation or realm fits, as does location. */
+export interface URLLike {
+	readonly href: string;
+	readonly protocol: string;
+	readonly hostname: string;
+	readonly port: string;
+	readonly pathname: string;
+	readonly search: string;
+	readonly hash: string;
+	readonly username?: string;
+	readonly password?: string;
+}
+
+const URL_LIKE_KEYS = [
+	"href",
+	"protocol",
+	"hostname",
+	"port",
+	"pathname",
+	"search",
+	"hash",
+] as const;
+
+/** Whether an object is a URL and not a URLPatternInit, which has no href. */
+function isURLLike(input: URLLike | URLPatternInit): input is URLLike {
+	return (
+		input instanceof URL ||
+		("href" in input &&
+			URL_LIKE_KEYS.every((key) => typeof input[key] === "string"))
+	);
+}
+
 /**
  * Test URL components against compiled patterns (except search)
  */
-function testURLComponents(compiled: CompiledPatterns, url: URL): boolean {
+function testURLComponents(compiled: CompiledPatterns, url: URLLike): boolean {
 	// Test protocol
 	if (compiled.protocol) {
 		const protocol = url.protocol.replace(":", "");
@@ -2236,7 +2268,7 @@ function testURLComponents(compiled: CompiledPatterns, url: URL): boolean {
 
 	// Test username
 	if (compiled.username) {
-		const username = encodeURIComponent(url.username);
+		const username = encodeURIComponent(url.username ?? "");
 		if (!compiled.username.regex.test(username)) {
 			return false;
 		}
@@ -2244,7 +2276,7 @@ function testURLComponents(compiled: CompiledPatterns, url: URL): boolean {
 
 	// Test password
 	if (compiled.password) {
-		const password = encodeURIComponent(url.password);
+		const password = encodeURIComponent(url.password ?? "");
 		if (!compiled.password.regex.test(password)) {
 			return false;
 		}
@@ -2269,7 +2301,7 @@ function testURLComponents(compiled: CompiledPatterns, url: URL): boolean {
 /**
  * Test search using regex (for URLPattern)
  */
-function testSearchRegex(compiled: CompiledPatterns, url: URL): boolean {
+function testSearchRegex(compiled: CompiledPatterns, url: URLLike): boolean {
 	if (compiled.search) {
 		const search = url.search.replace("?", "");
 		return compiled.search.regex.test(search);
@@ -2412,18 +2444,18 @@ export class URLPattern {
 		return this[kInit].hash || "*";
 	}
 
-	test(input?: string | URL | URLPatternInit, baseURL?: string): boolean {
+	test(input?: string | URLLike | URLPatternInit, baseURL?: string): boolean {
 		if (input === undefined) {
 			input = {};
 		}
 
 		// Handle URLPatternInit object
-		if (typeof input === "object" && !(input instanceof URL)) {
+		if (typeof input === "object" && !isURLLike(input)) {
 			return testURLPatternInit(this, input, baseURL);
 		}
 
 		// Handle string and URL inputs
-		let url: URL;
+		let url: URLLike;
 		if (typeof input === "string") {
 			try {
 				url = baseURL ? new URL(input, baseURL) : new URL(input);
@@ -2445,18 +2477,18 @@ export class URLPattern {
 	}
 
 	exec(
-		input: string | URL | URLPatternInit,
+		input: string | URLLike | URLPatternInit,
 		baseURL?: string,
 	): MatchPatternResult | null {
 		if (!this.test(input, baseURL)) return null;
 
 		// Handle URLPatternInit
-		if (typeof input === "object" && !(input instanceof URL)) {
+		if (typeof input === "object" && !isURLLike(input)) {
 			return execURLPatternInit(this, input, baseURL);
 		}
 
 		// Handle URL
-		let url: URL;
+		let url: URLLike;
 		if (typeof input === "string") {
 			url = baseURL ? new URL(input, baseURL) : new URL(input);
 		} else {
@@ -2506,8 +2538,8 @@ export class URLPattern {
 			protocol: {input: url.protocol, groups: {}},
 			hostname: {input: url.hostname, groups: {}},
 			port: {input: url.port, groups: {}},
-			username: {input: url.username, groups: {}},
-			password: {input: url.password, groups: {}},
+			username: {input: url.username ?? "", groups: {}},
+			password: {input: url.password ?? "", groups: {}},
 			hash: {input: url.hash, groups: {}},
 			inputs: [input],
 		};
@@ -2765,18 +2797,18 @@ export class MatchPattern {
 		return this[kInit].hash;
 	}
 
-	test(input?: string | URL | URLPatternInit, baseURL?: string): boolean {
+	test(input?: string | URLLike | URLPatternInit, baseURL?: string): boolean {
 		if (input === undefined) {
 			input = {};
 		}
 
 		// Handle URLPatternInit object
-		if (typeof input === "object" && !(input instanceof URL)) {
+		if (typeof input === "object" && !isURLLike(input)) {
 			return testMatchPatternInit(this, input, baseURL);
 		}
 
 		// Handle string and URL inputs
-		let url: URL;
+		let url: URLLike;
 		if (typeof input === "string") {
 			try {
 				url = baseURL ? new URL(input, baseURL) : new URL(input);
@@ -2808,18 +2840,18 @@ export class MatchPattern {
 	}
 
 	exec(
-		input: string | URL | URLPatternInit,
+		input: string | URLLike | URLPatternInit,
 		baseURL?: string,
 	): MatchPatternResult | null {
 		if (!this.test(input, baseURL)) return null;
 
 		// Handle URLPatternInit
-		if (typeof input === "object" && !(input instanceof URL)) {
+		if (typeof input === "object" && !isURLLike(input)) {
 			return execMatchPatternInit(this, input, baseURL);
 		}
 
 		// Handle URL
-		let url: URL;
+		let url: URLLike;
 		if (typeof input === "string") {
 			url = baseURL ? new URL(input, baseURL) : new URL(input);
 		} else {
@@ -2843,15 +2875,15 @@ export class MatchPattern {
 			}
 		}
 
-		// Extract search params
+		// Extract search params. location has no searchParams of its own.
+		const searchParams = "searchParams" in url
+			? (url as URL).searchParams
+			: new URLSearchParams(url.search);
 		if (this[kSearchPattern]) {
-			const extracted = extractSearchParams(
-				this[kSearchPattern],
-				url.searchParams,
-			);
+			const extracted = extractSearchParams(this[kSearchPattern], searchParams);
 			Object.assign(searchGroups, extracted);
 		} else {
-			for (const [key, value] of url.searchParams) {
+			for (const [key, value] of searchParams) {
 				searchGroups[key] = value;
 			}
 		}
@@ -2864,8 +2896,8 @@ export class MatchPattern {
 			protocol: {input: url.protocol, groups: {}},
 			hostname: {input: url.hostname, groups: {}},
 			port: {input: url.port, groups: {}},
-			username: {input: url.username, groups: {}},
-			password: {input: url.password, groups: {}},
+			username: {input: url.username ?? "", groups: {}},
+			password: {input: url.password ?? "", groups: {}},
 			hash: {input: url.hash, groups: {}},
 			inputs: [input],
 		};

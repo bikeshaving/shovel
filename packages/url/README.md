@@ -12,7 +12,7 @@ url.searchParams.get("page"); // "2"
 
 The package does not install globals. The classes have the standard's whole API except `URL.createObjectURL()` and `URL.revokeObjectURL()`, which belong to the runtime's Blob store.
 
-An instance works wherever a string is expected, such as `fetch(url)` or the runtime's own `new URL(url)`. It is not an `instanceof` the runtime's `URL`, so an API that checks for that, such as Node's `fs` or `@b9g/match-pattern`, needs `url.href`. So does TypeScript with Bun's types, whose `URLSearchParams` has a `toJSON()` that the standard does not.
+An instance works wherever a string is expected, such as `fetch(url)` or the runtime's own `new URL(url)`. It is not an `instanceof` the runtime's `URL`, so an API that checks for that, such as Node's `fs`, needs `url.href`. `@b9g/match-pattern` takes it as it is. TypeScript also wants `url.href` for the runtime's APIs with Bun's types, whose `URLSearchParams` has a `toJSON()` that the standard does not.
 
 ## Conformance
 
