@@ -22,7 +22,8 @@ if [ -f "$WPT_FULL/fs/script-tests/FileSystemDirectoryHandle-getFileHandle.js" ]
    && [ -f "$WPT_FULL/interfaces/IndexedDB.idl" ] \
    && [ -f "$WPT_FULL/service-workers/cache-storage/cache-put.https.any.js" ] \
    && [ -f "$WPT_FULL/streams/resources/recording-streams.js" ] \
-   && [ -f "$WPT_FULL/url/resources/urltestdata.json" ]; then
+   && [ -f "$WPT_FULL/url/resources/urltestdata.json" ] \
+   && [ -f "$WPT_FULL/webmessaging/broadcastchannel/basics.any.js" ]; then
   exit 0
 fi
 
@@ -44,7 +45,7 @@ git clone --no-checkout --depth=1 \
 git -C "$WPT_FULL" sparse-checkout set --no-cone \
   '/*' '!/*/' '/FileAPI/' '/IndexedDB/' '/common/' '/cookiestore/' '/fs/' \
   '/interfaces/' '/resources/' '/service-workers/cache-storage/' \
-  '/streams/resources/' '/url/'
+  '/streams/resources/' '/url/' '/webmessaging/broadcastchannel/'
 
 # Move .git into parent repo's modules dir
 git -C "$ROOT" submodule absorbgitdirs "$WPT_PATH"
@@ -52,4 +53,4 @@ git -C "$ROOT" submodule absorbgitdirs "$WPT_PATH"
 # Fetch and checkout the pinned commit (respects sparse checkout)
 git -C "$ROOT" submodule update --force "$WPT_PATH"
 
-echo "WPT submodule ready (sparse: FileAPI, IndexedDB, common, cookiestore, fs, interfaces, resources, service-workers/cache-storage, streams/resources, url)"
+echo "WPT submodule ready (sparse: FileAPI, IndexedDB, common, cookiestore, fs, interfaces, resources, service-workers/cache-storage, streams/resources, url, webmessaging/broadcastchannel)"

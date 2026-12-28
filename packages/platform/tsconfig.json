@@ -19,6 +19,7 @@
 	"include": ["src/**/*"],
 	"exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.test.js"],
 	"references": [
+		{"path": "../broadcastchannel"},
 		{"path": "../cache"},
 		{"path": "../filesystem"},
 		{"path": "../node-webworker"}

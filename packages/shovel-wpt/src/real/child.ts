@@ -79,6 +79,7 @@ const TARGETS: Record<string, () => Promise<TargetModule>> = {
 	fs: () => import("./targets/fs.js"),
 	cache: () => import("./targets/cache.js"),
 	url: () => import("./targets/url.js"),
+	broadcastchannel: () => import("./targets/broadcastchannel.js"),
 };
 await (await TARGETS[api]()).install(backend);
 

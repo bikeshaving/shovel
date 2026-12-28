@@ -16,7 +16,8 @@ export type Target =
 	"fs:memory" |
 	"fs:node" |
 	"cache:memory" |
-	"url:js";
+	"url:js" |
+	"broadcastchannel:local";
 
 /** Where each api's tests live in the WPT checkout */
 export const DIRECTORIES = {
@@ -24,6 +25,7 @@ export const DIRECTORIES = {
 	fs: "fs",
 	cache: "service-workers/cache-storage",
 	url: "url",
+	broadcastchannel: "webmessaging/broadcastchannel",
 } as const;
 
 export interface SubtestResult {

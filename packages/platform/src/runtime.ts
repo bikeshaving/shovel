@@ -1487,10 +1487,6 @@ function openSubscription(
 	channel: string,
 ): void {
 	const bc = new ShovelBroadcastChannel(channel);
-	// Use addEventListener rather than `bc.onmessage = …`. workerd treats
-	// assigning the on-attribute as also registering a listener; combined
-	// with the BC delivery path that calls both `dispatchEvent` and
-	// `onmessage?.call`, a property-style handler fires twice per publish.
 	bc.addEventListener("message", (event: Event) => {
 		if (connection[kClosed]) return;
 		const frame = toFrame((event as MessageEvent).data);

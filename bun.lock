@@ -139,6 +139,13 @@
         "@types/node": "^20.0.0",
       },
     },
+    "packages/broadcastchannel": {
+      "name": "@b9g/broadcastchannel",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@b9g/libuild": "^0.1.20",
+      },
+    },
     "packages/broadcastchannel-redis": {
       "name": "@b9g/broadcastchannel-redis",
       "version": "0.1.0",
@@ -270,6 +277,7 @@
       "version": "0.1.20",
       "dependencies": {
         "@b9g/async-context": "workspace:*",
+        "@b9g/broadcastchannel": "workspace:*",
         "@b9g/cache": "workspace:*",
         "@b9g/filesystem": "workspace:*",
         "@b9g/http-errors": "workspace:*",
@@ -476,6 +484,8 @@
     "@b9g/assets": ["@b9g/assets@workspace:packages/assets"],
 
     "@b9g/async-context": ["@b9g/async-context@workspace:packages/async-context"],
+
+    "@b9g/broadcastchannel": ["@b9g/broadcastchannel@workspace:packages/broadcastchannel"],
 
     "@b9g/broadcastchannel-redis": ["@b9g/broadcastchannel-redis@workspace:packages/broadcastchannel-redis"],
 

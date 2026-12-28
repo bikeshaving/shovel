@@ -177,22 +177,12 @@ describe("BroadcastChannel", () => {
 		ch2.close();
 	});
 
-	it("messageerror on uncloneable data", async () => {
-		const ch1 = new ShovelBroadcastChannel("error-test");
-		const ch2 = new ShovelBroadcastChannel("error-test");
-
-		const received = new Promise<MessageEvent>((resolve) => {
-			ch2.addEventListener("messageerror", (ev) => resolve(ev as MessageEvent));
-		});
-
-		// Functions can't be structured-cloned
-		ch1.postMessage(() => {});
-
-		const event = await received;
-		expect(event.type).toBe("messageerror");
-
-		ch1.close();
-		ch2.close();
+	it("postMessage throws on uncloneable data", () => {
+		const ch = new ShovelBroadcastChannel("error-test");
+		expect(() => ch.postMessage(() => {})).toThrow(
+			expect.objectContaining({name: "DataCloneError"}),
+		);
+		ch.close();
 	});
 });
 
