@@ -237,7 +237,7 @@
     },
     "packages/match-pattern": {
       "name": "@b9g/match-pattern",
-      "version": "0.2.1",
+      "version": "0.2.2",
       "devDependencies": {
         "@b9g/libuild": "^0.1.18",
       },
