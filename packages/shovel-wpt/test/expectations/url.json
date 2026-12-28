@@ -1,0 +1,42 @@
+{
+	"summary": {
+		"passed": 2091,
+		"subtests": 2104
+	},
+	"tests": {
+		"url/historical.any.js": {
+			"harness": "ERROR",
+			"subtests": {
+				"searchParams on location object": "FAIL"
+			}
+		},
+		"url/url-constructor.any.js?include=file": {
+			"subtests": {
+				"Parsing: <file://xn--/p> without base": "FAIL"
+			}
+		},
+		"url/url-constructor.any.js?exclude=(file|javascript|mailto)": {
+			"subtests": {
+				"Parsing: <http://a.b.c.xn--pokxncvks> without base": "FAIL",
+				"Parsing: <http://10.0.0.xn--pokxncvks> without base": "FAIL",
+				"Parsing: <http://a.b.c.XN--pokxncvks> without base": "FAIL",
+				"Parsing: <http://a.b.c.Xn--pokxncvks> without base": "FAIL",
+				"Parsing: <http://10.0.0.XN--pokxncvks> without base": "FAIL",
+				"Parsing: <http://10.0.0.xN--pokxncvks> without base": "FAIL",
+				"Parsing: <https://xn--/> without base": "FAIL"
+			}
+		},
+		"url/url-setters.any.js?exclude=(file|javascript|mailto)": {
+			"subtests": {
+				"URL: Setting <https://example.com/>.host = 'xn--'": "FAIL",
+				"URL: Setting <https://example.com/>.hostname = 'xn--'": "FAIL"
+			}
+		},
+		"url/urlencoded-parser.any.js": {
+			"subtests": {
+				"request.formData() with input: ﻿test=﻿": "FAIL",
+				"response.formData() with input: ﻿test=﻿": "FAIL"
+			}
+		}
+	}
+}

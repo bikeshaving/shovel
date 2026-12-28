@@ -78,6 +78,7 @@ const TARGETS: Record<string, () => Promise<TargetModule>> = {
 	indexeddb: () => import("./targets/indexeddb.js"),
 	fs: () => import("./targets/fs.js"),
 	cache: () => import("./targets/cache.js"),
+	url: () => import("./targets/url.js"),
 };
 await (await TARGETS[api]()).install(backend);
 

@@ -36,6 +36,8 @@ if (pattern.test(url)) {
 }
 ```
 
+`test()` and `exec()` also take a URL-like object, such as `location`, a `URL` from another realm, or one from `@b9g/url`.
+
 ## Performance
 
 MatchPattern compiles patterns directly to optimized RegExp in a single pass, while the URLPattern polyfill uses a multi-stage pipeline (lexer → parser → RegExp generator). This results in **~40-60x faster** pattern matching:
