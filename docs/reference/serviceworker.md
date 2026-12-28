@@ -96,7 +96,7 @@ self.addEventListener("install", (event) => {
 |--------|------|-------------|
 | `self` | `ServiceWorkerGlobalScope` | Global scope |
 | `caches` | `CacheStorage` | [Cache API](./cache.md) |
-| `databases` | `DatabaseStorage` | [ZenDB](./zen.md) |
+| `zenDB` | `ZenDBFactory` | [ZenDB](./zen.md) |
 | `directories` | `DirectoryStorage` | [FileSystem](./filesystem.md) |
 | `loggers` | `LoggerStorage` | [Logging](./logging.md) |
 | `cookieStore` | `CookieStore` | [Cookies](./cookies.md) |
@@ -139,7 +139,7 @@ self.addEventListener("install", (event) => {
 
 ### Server-Only
 
-- `databases` - SQL databases
+- `zenDB` - SQL databases
 - `directories` - File system
 - `loggers` - Structured logging
 

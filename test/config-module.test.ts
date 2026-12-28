@@ -641,6 +641,7 @@ describe("generateStorageTypes", () => {
 			'import type {DatabaseUpgradeEvent} from "@b9g/platform";',
 		);
 		expect(result).toContain('type ValidDatabaseName = "main";');
+		expect(result).toContain("interface ZenDBFactory");
 		expect(result).toContain('type ValidDirectoryName = "uploads";');
 	});
 

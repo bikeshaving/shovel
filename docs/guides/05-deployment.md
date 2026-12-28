@@ -347,7 +347,7 @@ router.route("/health").get(() => {
 router.route("/ready").get(async () => {
   try {
     // Check database connection
-    const db = databases.get("main");
+    const db = await zenDB.open("main");
     await db.get`SELECT 1`;
     return Response.json({ ok: true });
   } catch {
@@ -399,7 +399,7 @@ spec:
   "workers": "$WORKERS || 4",
   "databases": {
     "main": {
-      "module": "$PLATFORM === bun ? @b9g/zen/bun : @b9g/zen/better-sqlite3",
+      "module": "$PLATFORM === bun ? @b9g/zen/bun : @b9g/zen/node",
       "url": "$DATABASE_URL"
     }
   },

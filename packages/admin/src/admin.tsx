@@ -406,8 +406,8 @@ export class AdminRouter extends Router {
 }
 
 /** Get the database instance */
-function getDB(adminRouter: AdminRouter): Database {
-	return self.databases.get(adminRouter.config.database) as Database;
+async function getDB(adminRouter: AdminRouter): Promise<Database> {
+	return (await self.zenDB.open(adminRouter.config.database)) as Database;
 }
 
 /** Register all admin routes */
@@ -500,7 +500,7 @@ function registerRoutes(adminRouter: AdminRouter): void {
 		const basePath = getBasePath(req.url, "/:model");
 
 		try {
-			const db = getDB(adminRouter);
+			const db = await getDB(adminRouter);
 			const records = await db.all(model.table)``;
 
 			// Get columns for display (exclude json types)
@@ -639,7 +639,7 @@ function registerRoutes(adminRouter: AdminRouter): void {
 		try {
 			const data = parseFormData(formData, model.tableInfo);
 
-			const db = getDB(adminRouter);
+			const db = await getDB(adminRouter);
 			const created = await db.insert(model.table, data);
 			const pk = getPrimaryKeyValue(created, model.tableInfo);
 
@@ -710,7 +710,7 @@ function registerRoutes(adminRouter: AdminRouter): void {
 		}
 
 		try {
-			const db = getDB(adminRouter);
+			const db = await getDB(adminRouter);
 			const record = await db.get(model.table, parsedId);
 
 			if (!record) {
@@ -813,7 +813,7 @@ function registerRoutes(adminRouter: AdminRouter): void {
 		}
 
 		try {
-			const db = getDB(adminRouter);
+			const db = await getDB(adminRouter);
 			const record = await db.get(model.table, parsedId);
 
 			if (!record) {
@@ -894,7 +894,7 @@ function registerRoutes(adminRouter: AdminRouter): void {
 		try {
 			const data = parseFormData(formData, model.tableInfo, {isUpdate: true});
 
-			const db = getDB(adminRouter);
+			const db = await getDB(adminRouter);
 			await db.update(model.table, data, parsedId);
 
 			return Response.redirect(`${basePath}/${modelName}/${id}`, 303);
@@ -966,7 +966,7 @@ function registerRoutes(adminRouter: AdminRouter): void {
 		}
 
 		try {
-			const db = getDB(adminRouter);
+			const db = await getDB(adminRouter);
 			const record = await db.get(model.table, parsedId);
 
 			if (!record) {
@@ -1075,7 +1075,7 @@ function registerRoutes(adminRouter: AdminRouter): void {
 		}
 
 		try {
-			const db = getDB(adminRouter);
+			const db = await getDB(adminRouter);
 			await db.delete(model.table, parsedId);
 
 			return Response.redirect(`${basePath}/${modelName}`, 303);
