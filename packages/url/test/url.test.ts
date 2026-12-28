@@ -65,12 +65,63 @@ describe("URL", () => {
 		]);
 	});
 
-	test("rejects long hostile input without backtracking", () => {
-		// A RegExp that backtracks would not finish
-		const input = `http://${"a.".repeat(20000)}!/${"/.a".repeat(20000)}\\`;
-		const start = performance.now();
-		URL.canParse(input);
-		expect(performance.now() - start).toBeLessThan(500);
+	test("takes linear time on long hostile input", () => {
+		const long = 100_000;
+		const inputs = [
+			`http://${"a.".repeat(20_000)}!/${"/.a".repeat(20_000)}\\`,
+			`http://a.example/${" ".repeat(long)}x`,
+			`http://a.example/${"\x01".repeat(long)}x`,
+			`${" ".repeat(long)}http://a.example/${" ".repeat(long)}`,
+			`foo:${" ".repeat(long)}x`,
+			`foo:x${" ".repeat(long)}?${" ".repeat(long)}x`,
+		];
+		for (const input of inputs) {
+			const start = performance.now();
+			const url = URL.parse(input);
+			expect(performance.now() - start).toBeLessThan(500);
+			expect(url?.href).toBe(globalThis.URL.parse(input)?.href);
+		}
+	});
+
+	test("parses a path too long for a RegExp", () => {
+		const path = "/a".repeat(5_000_000);
+		expect(new URL(`http://a.example${path}`).pathname === path).toBe(true);
+		expect(new URL(`http://A.example${path}`).pathname === path).toBe(true);
+		expect(new URL(path, "http://a.example").pathname === path).toBe(true);
+		expect(URL.canParse(`http://a.example${path}`)).toBe(true);
+	});
+
+	test("rejects xn-- labels that are not ASCII", () => {
+		for (const host of ["xn--é-", "xn--ü-.example", "xn--日本-", "xn--é-a"]) {
+			expect(URL.canParse(`http://${host}/`)).toBe(false);
+		}
+	});
+
+	test("setters may be given a value that reads the same URL", () => {
+		const cases = {
+			hash: "x",
+			host: "b.example",
+			hostname: "b.example",
+			password: "x",
+			pathname: "/x",
+			port: "81",
+			protocol: "http",
+			search: "x",
+			username: "x",
+		};
+		for (const [name, text] of Object.entries(cases)) {
+			const url = new URL("https://a.example/b");
+			const expected = new globalThis.URL(url.href);
+			const value = {
+				toString() {
+					void url.href;
+					return text;
+				},
+			};
+			Reflect.set(url, name, value);
+			Reflect.set(expected, name, text);
+			expect(url.href).toBe(expected.href);
+		}
 	});
 });
 

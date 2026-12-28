@@ -80,8 +80,12 @@ const ONLY_CLEAN_PATH = new RegExp(`^${CLEAN_PATH}$`);
 /** A path that resolving against an http(s) URL would give back unchanged */
 const ABSOLUTE_PATH = new RegExp(`^(?!//)${TAIL}`);
 
+/** Longer strings overflow the stack that Node gives a RegExp */
+const FAST_PATH_LENGTH = 0xffff;
+
 /** The serialization of an http(s) URL that needs no work, or null. */
 export function matchSerialized(input: string): string | null {
+	if (input.length > FAST_PATH_LENGTH) return null;
 	if (SERIALIZED.test(input)) return input;
 	return SERIALIZED_ORIGIN.test(input) ? `${input}/` : null;
 }
@@ -127,7 +131,6 @@ function setTail(record: URLRecord, text: string): void {
 // Parsing
 // ---------------------------------------------------------------------------
 
-const TRIMMED = /^[\0-\x20]+|[\0-\x20]+$/g;
 const TAB_OR_NEWLINE = /[\t\n\r]+/g;
 const SCHEME = /^[a-zA-Z][a-zA-Z0-9+\-.]*:/;
 const SLASHES = /^[/\\]*/;
@@ -138,6 +141,15 @@ export function stripTabsAndNewlines(input: string): string {
 	return input.replace(TAB_OR_NEWLINE, "");
 }
 
+/** A RegExp for the end would start again at every space inside. */
+function trimControlsAndSpaces(input: string): string {
+	let start = 0;
+	let end = input.length;
+	while (start < end && input.charCodeAt(start) <= 0x20) start++;
+	while (end > start && input.charCodeAt(end - 1) <= 0x20) end--;
+	return input.slice(start, end);
+}
+
 /** Parse a string, or return null if it is not a valid URL. */
 export function parseURL(
 	input: string,
@@ -146,6 +158,7 @@ export function parseURL(
 	if (
 		base !== null &&
 		(base.scheme === "https" || base.scheme === "http") &&
+		input.length <= FAST_PATH_LENGTH &&
 		ABSOLUTE_PATH.test(input)
 	) {
 		const record = {...base};
@@ -155,7 +168,7 @@ export function parseURL(
 		return record;
 	}
 
-	input = stripTabsAndNewlines(input.replace(TRIMMED, ""));
+	input = stripTabsAndNewlines(trimControlsAndSpaces(input));
 	const match = SCHEME.exec(input);
 	if (match === null) {
 		if (base === null) return null;
@@ -401,6 +414,7 @@ export function setPath(
 	if (
 		segments.length === 0 &&
 		record.scheme !== "file" &&
+		input.length <= FAST_PATH_LENGTH &&
 		ONLY_CLEAN_PATH.test(input)
 	) {
 		record.path = input;

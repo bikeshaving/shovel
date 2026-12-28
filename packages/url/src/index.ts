@@ -431,8 +431,8 @@ export class URL {
 	}
 
 	set protocol(value: string) {
-		const record = beginChange(this);
 		const input = `${stripTabsAndNewlines(toUSVString(value))}:`;
+		const record = beginChange(this);
 		const match = /^([a-zA-Z][a-zA-Z0-9+\-.]*):/.exec(input);
 		if (match === null) return;
 		const scheme = match[1].toLowerCase();
@@ -451,8 +451,8 @@ export class URL {
 	}
 
 	set username(value: string) {
-		const record = beginChange(this);
 		const username = toUSVString(value);
+		const record = beginChange(this);
 		if (canHaveCredentialsOrPort(record)) {
 			record.username = percentEncode(username, USERINFO);
 		}
@@ -463,8 +463,8 @@ export class URL {
 	}
 
 	set password(value: string) {
-		const record = beginChange(this);
 		const password = toUSVString(value);
+		const record = beginChange(this);
 		if (canHaveCredentialsOrPort(record)) {
 			record.password = percentEncode(password, USERINFO);
 		}
@@ -475,7 +475,8 @@ export class URL {
 	}
 
 	set host(value: string) {
-		setHost(beginChange(this), toUSVString(value), true);
+		const input = toUSVString(value);
+		setHost(beginChange(this), input, true);
 	}
 
 	get hostname(): string {
@@ -483,7 +484,8 @@ export class URL {
 	}
 
 	set hostname(value: string) {
-		setHost(beginChange(this), toUSVString(value), false);
+		const input = toUSVString(value);
+		setHost(beginChange(this), input, false);
 	}
 
 	get port(): string {
@@ -491,8 +493,8 @@ export class URL {
 	}
 
 	set port(value: string) {
-		const record = beginChange(this);
 		const input = toUSVString(value);
+		const record = beginChange(this);
 		if (!canHaveCredentialsOrPort(record)) return;
 		if (input === "") record.port = "";
 		else setPort(record, leadingDigits(stripTabsAndNewlines(input)));
@@ -503,8 +505,8 @@ export class URL {
 	}
 
 	set pathname(value: string) {
-		const record = beginChange(this);
 		const input = stripTabsAndNewlines(toUSVString(value));
+		const record = beginChange(this);
 		if (record.opaque) return;
 		setPath(record, input, []);
 		// Without a host, an empty path would leave nothing after the scheme
@@ -517,8 +519,8 @@ export class URL {
 	}
 
 	set search(value: string) {
-		const record = beginChange(this);
 		const input = toUSVString(value);
+		const record = beginChange(this);
 		record.query = input === ""
 			? null
 			: encodeQuery(
@@ -546,8 +548,8 @@ export class URL {
 	}
 
 	set hash(value: string) {
-		const record = beginChange(this);
 		const input = toUSVString(value);
+		const record = beginChange(this);
 		record.fragment = input === ""
 			? null
 			: percentEncode(
@@ -612,6 +614,10 @@ function getRecord(url: URL): URLRecord {
 }
 
 /** The record, for changing: href will be made again from it. */
+/**
+ * Convert a setter's value before calling this: the conversion can run code
+ * that reads href, which would store the old one again.
+ */
 function beginChange(url: URL): URLRecord {
 	const record = getRecord(url);
 	url[kHref] = null;

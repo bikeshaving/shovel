@@ -71,6 +71,8 @@ function toDigit(value: number): string {
 
 /** The decoded label, or undefined if the input is not valid Punycode. */
 export function decodePunycode(input: string): string | undefined {
+	// What comes before the last hyphen is copied as it is, so check it here
+	if (/[^\0-\x7f]/.test(input)) return undefined;
 	const split = input.lastIndexOf("-");
 	const output = Array.from(input.slice(0, Math.max(split, 0)), (char) =>
 		char.charCodeAt(0),
