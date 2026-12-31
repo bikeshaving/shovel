@@ -75,20 +75,38 @@ function defineInterface(
 // URLSearchParams
 // ---------------------------------------------------------------------------
 
-/** Names at even indexes, each followed by its value */
-const kList = Symbol("list");
+/* eslint-disable @b9g/no-private-fields -- instances must have no own keys */
+// The classes here use #private fields, unlike the rest of this repository,
+// where state is under module-local symbols. Symbols are own keys, and an
+// instance must have none, as in browsers: `new URLSearchParams(url)` reads
+// each of them, and throws for a symbol. A WeakMap hides state as well, but
+// makes `new URL()` about half as slow again.
 
-/** Called after a change, with the new serialization */
-const kOnChange = Symbol("onChange");
+/** Set what is called after a change, and return the list, for `URL` */
+let connectParams: (
+	params: URLSearchParams,
+	onChange: (query: string) => void,
+) => string[];
 
 export interface URLSearchParams {
-	[kList]: string[];
-	[kOnChange]: ((query: string) => void) | null;
 	readonly [Symbol.toStringTag]: string;
 	[Symbol.iterator]: () => URLSearchParamsIterator<[string, string]>;
 }
 
 export class URLSearchParams {
+	static {
+		connectParams = (params, onChange) => {
+			params.#onChange = onChange;
+			return params.#list;
+		};
+	}
+
+	/** Names at even indexes, each followed by its value */
+	#list: string[];
+
+	/** Called after a change, with the new serialization */
+	#onChange: ((query: string) => void) | null;
+
 	constructor(
 		init?:
 			string |
@@ -96,34 +114,34 @@ export class URLSearchParams {
 			Record<string, string> |
 			globalThis.URLSearchParams,
 	) {
-		this[kOnChange] = null;
+		this.#onChange = null;
 		if (init === undefined) {
-			this[kList] = [];
+			this.#list = [];
 		} else if (
 			init !== null && (typeof init === "object" || typeof init === "function")
 		) {
-			this[kList] = listFromObject(init);
+			this.#list = listFromObject(init);
 		} else {
 			const query = toUSVString(init);
-			this[kList] = parseForm(query.startsWith("?") ? query.slice(1) : query);
+			this.#list = parseForm(query.startsWith("?") ? query.slice(1) : query);
 		}
 	}
 
 	get size(): number {
-		return this[kList].length / 2;
+		return this.#list.length / 2;
 	}
 
 	append(name: string, value: string): void {
 		requireArguments("append()", 2, arguments.length);
-		this[kList].push(toUSVString(name), toUSVString(value));
-		notify(this);
+		this.#list.push(toUSVString(name), toUSVString(value));
+		this.#onChange?.(serializeForm(this.#list));
 	}
 
 	delete(name: string, value?: string): void {
 		requireArguments("delete()", 1, arguments.length);
 		name = toUSVString(name);
 		if (value !== undefined) value = toUSVString(value);
-		const list = this[kList];
+		const list = this.#list;
 		let kept = 0;
 		for (let i = 0; i < list.length; i += 2) {
 			if (list[i] === name && (value === undefined || list[i + 1] === value)) {
@@ -133,13 +151,13 @@ export class URLSearchParams {
 			list[kept++] = list[i + 1];
 		}
 		list.length = kept;
-		notify(this);
+		this.#onChange?.(serializeForm(this.#list));
 	}
 
 	get(name: string): string | null {
 		requireArguments("get()", 1, arguments.length);
 		name = toUSVString(name);
-		const list = this[kList];
+		const list = this.#list;
 		for (let i = 0; i < list.length; i += 2) {
 			if (list[i] === name) return list[i + 1];
 		}
@@ -149,7 +167,7 @@ export class URLSearchParams {
 	getAll(name: string): string[] {
 		requireArguments("getAll()", 1, arguments.length);
 		name = toUSVString(name);
-		const list = this[kList];
+		const list = this.#list;
 		const values: string[] = [];
 		for (let i = 0; i < list.length; i += 2) {
 			if (list[i] === name) values.push(list[i + 1]);
@@ -161,7 +179,7 @@ export class URLSearchParams {
 		requireArguments("has()", 1, arguments.length);
 		name = toUSVString(name);
 		if (value !== undefined) value = toUSVString(value);
-		const list = this[kList];
+		const list = this.#list;
 		for (let i = 0; i < list.length; i += 2) {
 			if (list[i] === name && (value === undefined || list[i + 1] === value)) {
 				return true;
@@ -174,7 +192,7 @@ export class URLSearchParams {
 		requireArguments("set()", 2, arguments.length);
 		name = toUSVString(name);
 		value = toUSVString(value);
-		const list = this[kList];
+		const list = this.#list;
 		let kept = 0;
 		let found = false;
 		for (let i = 0; i < list.length; i += 2) {
@@ -186,11 +204,11 @@ export class URLSearchParams {
 		}
 		list.length = kept;
 		if (!found) list.push(name, value);
-		notify(this);
+		this.#onChange?.(serializeForm(this.#list));
 	}
 
 	sort(): void {
-		const list = this[kList];
+		const list = this.#list;
 		const pairs: Array<[string, string]> = [];
 		for (let i = 0; i < list.length; i += 2) {
 			pairs.push([list[i], list[i + 1]]);
@@ -201,7 +219,7 @@ export class URLSearchParams {
 		for (let i = 0; i < pairs.length; i++) {
 			[list[i * 2], list[i * 2 + 1]] = pairs[i];
 		}
-		notify(this);
+		this.#onChange?.(serializeForm(this.#list));
 	}
 
 	forEach(
@@ -212,25 +230,25 @@ export class URLSearchParams {
 			throw new TypeError("forEach() requires a function");
 		}
 		// The callback may change the list
-		for (let i = 0; i < this[kList].length; i += 2) {
-			callback.call(thisArg, this[kList][i + 1], this[kList][i], this);
+		for (let i = 0; i < this.#list.length; i += 2) {
+			callback.call(thisArg, this.#list[i + 1], this.#list[i], this);
 		}
 	}
 
 	entries(): URLSearchParamsIterator<[string, string]> {
-		return createIterator(this, (list, i) => [list[i], list[i + 1]]);
+		return createIterator(this.#list, (list, i) => [list[i], list[i + 1]]);
 	}
 
 	keys(): URLSearchParamsIterator<string> {
-		return createIterator(this, (list, i) => list[i]);
+		return createIterator(this.#list, (list, i) => list[i]);
 	}
 
 	values(): URLSearchParamsIterator<string> {
-		return createIterator(this, (list, i) => list[i + 1]);
+		return createIterator(this.#list, (list, i) => list[i + 1]);
 	}
 
 	toString(): string {
-		return serializeForm(this[kList]);
+		return serializeForm(this.#list);
 	}
 }
 
@@ -248,10 +266,6 @@ defineInterface(URLSearchParams, "URLSearchParams", {
 	forEach: 1,
 	has: 1,
 });
-
-function notify(params: URLSearchParams): void {
-	params[kOnChange]?.(params.toString());
-}
 
 function listFromObject(init: object): string[] {
 	const list: string[] = [];
@@ -319,79 +333,87 @@ function serializeForm(list: string[]): string {
 	return output;
 }
 
-const kParams = Symbol("params");
-const kIndex = Symbol("index");
-const kSelect = Symbol("select");
-
-export interface URLSearchParamsIterator<T> extends IterableIterator<T> {
-	[kParams]: URLSearchParams;
-	[kIndex]: number;
-	[kSelect]: (list: string[], index: number) => T;
-}
+export interface URLSearchParamsIterator<T> extends IterableIterator<T> {}
 
 const IteratorPrototype = Object.getPrototypeOf(
 	Object.getPrototypeOf([][Symbol.iterator]()),
 );
 
-// Inherits [Symbol.iterator]() and the iterator helpers
-const URLSearchParamsIteratorPrototype = Object.create(IteratorPrototype, {
-	next: {
-		value: function next(
-			this: URLSearchParamsIterator<unknown>,
-		): IteratorResult<unknown> {
-			// Read afresh each time, since the list may have changed
-			const list = this[kParams][kList];
-			const index = this[kIndex];
-			if (index >= list.length) return {value: undefined, done: true};
-			this[kIndex] = index + 2;
-			return {value: this[kSelect](list, index), done: false};
-		},
-		writable: true,
-		configurable: true,
-		enumerable: true,
-	},
+class ParamsIterator<T> {
+	#list: string[];
+	#index: number;
+	#select: (list: string[], index: number) => T;
+
+	constructor(list: string[], select: (list: string[], index: number) => T) {
+		this.#list = list;
+		this.#index = 0;
+		this.#select = select;
+	}
+
+	next(): IteratorResult<T> {
+		const index = this.#index;
+		// Read afresh each time, since the list may have changed
+		if (index >= this.#list.length) return {value: undefined, done: true};
+		this.#index = index + 2;
+		return {value: this.#select(this.#list, index), done: false};
+	}
+}
+
+// Inherits [Symbol.iterator]() and the iterator helpers. Browsers give this
+// prototype no constructor of its own.
+Object.setPrototypeOf(ParamsIterator.prototype, IteratorPrototype);
+delete (ParamsIterator.prototype as {constructor?: unknown}).constructor;
+Object.defineProperties(ParamsIterator.prototype, {
+	next: {enumerable: true},
 	[Symbol.toStringTag]: {value: "URLSearchParams Iterator", configurable: true},
 });
 
 function createIterator<T>(
-	params: URLSearchParams,
+	list: string[],
 	select: (list: string[], index: number) => T,
 ): URLSearchParamsIterator<T> {
-	const iterator = Object.create(URLSearchParamsIteratorPrototype);
-	iterator[kParams] = params;
-	iterator[kIndex] = 0;
-	iterator[kSelect] = select;
-	return iterator;
+	return new ParamsIterator(list, select) as unknown as
+		URLSearchParamsIterator<T>;
 }
 
 // ---------------------------------------------------------------------------
 // URL
 // ---------------------------------------------------------------------------
 
-/** The serialization, or null when it has to be made again from the record */
-const kHref = Symbol("href");
-
-/** The parts, or null when they have not been needed yet */
-const kRecord = Symbol("record");
-const kSearchParams = Symbol("searchParams");
+/** Marks a call of the constructor from `URL.parse()`, with a parsed record */
+const kParsed = Symbol("parsed");
 
 export interface URL {
-	[kHref]: string | null;
-	[kRecord]: URLRecord | null;
-	[kSearchParams]: URLSearchParams | null;
 	readonly [Symbol.toStringTag]: string;
 }
 
 export class URL {
-	constructor(url: string | globalThis.URL, base?: string | globalThis.URL) {
+	/** The serialization, or null when it has to be made again from the record */
+	#href: string | null;
+
+	/** The parts, or null when they have not been needed yet */
+	#record: URLRecord | null;
+	#searchParams: URLSearchParams | null;
+
+	/** The list inside #searchParams */
+	#searchList: string[] | null;
+
+	constructor(url: string | globalThis.URL, base?: string | globalThis.URL);
+	constructor(url: unknown, base?: unknown) {
+		this.#href = null;
+		this.#record = null;
+		this.#searchParams = null;
+		this.#searchList = null;
+		if (base === kParsed) {
+			this.#record = url as URLRecord;
+			return;
+		}
 		requireArguments("URL constructor", 1, arguments.length);
 		const input = toUSVString(url);
-		this[kSearchParams] = null;
 		// A URL that is whole needs no base, but the base still has to be valid
 		const href = base === undefined ? matchSerialized(input) : null;
 		if (href !== null) {
-			this[kHref] = href;
-			this[kRecord] = null;
+			this.#href = href;
 			return;
 		}
 
@@ -403,12 +425,11 @@ export class URL {
 					: `Invalid URL: ${JSON.stringify(input)} with base ${JSON.stringify(`${base}`)}`,
 			);
 		}
-		this[kHref] = null;
-		this[kRecord] = record;
+		this.#record = record;
 	}
 
 	get href(): string {
-		return getHref(this);
+		return this.#getHref();
 	}
 
 	set href(value: string) {
@@ -417,22 +438,22 @@ export class URL {
 		if (record === null) {
 			throw new TypeError(`Invalid URL: ${JSON.stringify(input)}`);
 		}
-		this[kHref] = null;
-		this[kRecord] = record;
-		updateSearchParams(this);
+		this.#href = null;
+		this.#record = record;
+		this.#updateSearchParams();
 	}
 
 	get origin(): string {
-		return serializeOrigin(getRecord(this));
+		return serializeOrigin(this.#getRecord());
 	}
 
 	get protocol(): string {
-		return `${getRecord(this).scheme}:`;
+		return `${this.#getRecord().scheme}:`;
 	}
 
 	set protocol(value: string) {
 		const input = `${stripTabsAndNewlines(toUSVString(value))}:`;
-		const record = beginChange(this);
+		const record = this.#beginChange();
 		const match = /^([a-zA-Z][a-zA-Z0-9+\-.]*):/.exec(input);
 		if (match === null) return;
 		const scheme = match[1].toLowerCase();
@@ -447,66 +468,66 @@ export class URL {
 	}
 
 	get username(): string {
-		return getRecord(this).username;
+		return this.#getRecord().username;
 	}
 
 	set username(value: string) {
 		const username = toUSVString(value);
-		const record = beginChange(this);
+		const record = this.#beginChange();
 		if (canHaveCredentialsOrPort(record)) {
 			record.username = percentEncode(username, USERINFO);
 		}
 	}
 
 	get password(): string {
-		return getRecord(this).password;
+		return this.#getRecord().password;
 	}
 
 	set password(value: string) {
 		const password = toUSVString(value);
-		const record = beginChange(this);
+		const record = this.#beginChange();
 		if (canHaveCredentialsOrPort(record)) {
 			record.password = percentEncode(password, USERINFO);
 		}
 	}
 
 	get host(): string {
-		return serializeHost(getRecord(this));
+		return serializeHost(this.#getRecord());
 	}
 
 	set host(value: string) {
 		const input = toUSVString(value);
-		setHost(beginChange(this), input, true);
+		setHost(this.#beginChange(), input, true);
 	}
 
 	get hostname(): string {
-		return getRecord(this).host ?? "";
+		return this.#getRecord().host ?? "";
 	}
 
 	set hostname(value: string) {
 		const input = toUSVString(value);
-		setHost(beginChange(this), input, false);
+		setHost(this.#beginChange(), input, false);
 	}
 
 	get port(): string {
-		return getRecord(this).port;
+		return this.#getRecord().port;
 	}
 
 	set port(value: string) {
 		const input = toUSVString(value);
-		const record = beginChange(this);
+		const record = this.#beginChange();
 		if (!canHaveCredentialsOrPort(record)) return;
 		if (input === "") record.port = "";
 		else setPort(record, leadingDigits(stripTabsAndNewlines(input)));
 	}
 
 	get pathname(): string {
-		return getRecord(this).path;
+		return this.#getRecord().path;
 	}
 
 	set pathname(value: string) {
 		const input = stripTabsAndNewlines(toUSVString(value));
-		const record = beginChange(this);
+		const record = this.#beginChange();
 		if (record.opaque) return;
 		setPath(record, input, []);
 		// Without a host, an empty path would leave nothing after the scheme
@@ -514,42 +535,41 @@ export class URL {
 	}
 
 	get search(): string {
-		const {query} = getRecord(this);
+		const {query} = this.#getRecord();
 		return query ? `?${query}` : "";
 	}
 
 	set search(value: string) {
 		const input = toUSVString(value);
-		const record = beginChange(this);
+		const record = this.#beginChange();
 		record.query = input === ""
 			? null
 			: encodeQuery(
 				stripTabsAndNewlines(input.startsWith("?") ? input.slice(1) : input),
 				record,
 			);
-		updateSearchParams(this);
+		this.#updateSearchParams();
 	}
 
 	get searchParams(): URLSearchParams {
-		let params = this[kSearchParams];
-		if (!params) {
-			const {query} = getRecord(this);
-			params = this[kSearchParams] = new URLSearchParams(`?${query ?? ""}`);
-			params[kOnChange] = (query) => {
-				beginChange(this).query = query === "" ? null : query;
-			};
+		if (this.#searchParams === null) {
+			const {query} = this.#getRecord();
+			this.#searchParams = new URLSearchParams(`?${query ?? ""}`);
+			this.#searchList = connectParams(this.#searchParams, (query) => {
+				this.#beginChange().query = query === "" ? null : query;
+			});
 		}
-		return params;
+		return this.#searchParams;
 	}
 
 	get hash(): string {
-		const {fragment} = getRecord(this);
+		const {fragment} = this.#getRecord();
 		return fragment ? `#${fragment}` : "";
 	}
 
 	set hash(value: string) {
 		const input = toUSVString(value);
-		const record = beginChange(this);
+		const record = this.#beginChange();
 		record.fragment = input === ""
 			? null
 			: percentEncode(
@@ -577,19 +597,46 @@ export class URL {
 		requireArguments("URL.parse()", 1, arguments.length);
 		const record = parseWithBase(toUSVString(url), base);
 		if (record === null) return null;
-		const result: URL = Object.create(URL.prototype);
-		result[kHref] = null;
-		result[kRecord] = record;
-		result[kSearchParams] = null;
-		return result;
+		return new (URL as unknown as new (
+			record: URLRecord,
+			parsed: symbol
+		) => URL)(record, kParsed);
 	}
 
 	toString(): string {
-		return getHref(this);
+		return this.#getHref();
 	}
 
 	toJSON(): string {
-		return getHref(this);
+		return this.#getHref();
+	}
+
+	#getHref(): string {
+		return (this.#href ??= serializeURL(this.#getRecord()));
+	}
+
+	#getRecord(): URLRecord {
+		return (this.#record ??= splitSerialized(this.#href!));
+	}
+
+	/**
+	 * The record, for changing: href will be made again from it. Convert a
+	 * setter's value before calling this: the conversion can run code that reads
+	 * href, which would store the old one again.
+	 */
+	#beginChange(): URLRecord {
+		const record = this.#getRecord();
+		this.#href = null;
+		return record;
+	}
+
+	#updateSearchParams(): void {
+		const list = this.#searchList;
+		if (list === null) return;
+		const items = parseForm(this.#getRecord().query ?? "");
+		// In place, so that an iterator over the list carries on
+		list.length = 0;
+		for (const item of items) list.push(item);
 	}
 }
 
@@ -603,34 +650,6 @@ function parseWithBase(input: string, base: unknown): URLRecord | null {
 		? parseURL(baseInput, null)
 		: splitSerialized(baseHref);
 	return baseRecord && parseURL(input, baseRecord);
-}
-
-function getHref(url: URL): string {
-	return (url[kHref] ??= serializeURL(getRecord(url)));
-}
-
-function getRecord(url: URL): URLRecord {
-	return (url[kRecord] ??= splitSerialized(url[kHref]!));
-}
-
-/** The record, for changing: href will be made again from it. */
-/**
- * Convert a setter's value before calling this: the conversion can run code
- * that reads href, which would store the old one again.
- */
-function beginChange(url: URL): URLRecord {
-	const record = getRecord(url);
-	url[kHref] = null;
-	return record;
-}
-
-function updateSearchParams(url: URL): void {
-	const params = url[kSearchParams];
-	if (params === null) return;
-	const list = parseForm(getRecord(url).query ?? "");
-	// In place, so that an iterator over the list carries on
-	params[kList].length = 0;
-	for (const item of list) params[kList].push(item);
 }
 
 function hasCredentials(record: URLRecord): boolean {
