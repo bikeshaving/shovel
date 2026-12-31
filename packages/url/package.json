@@ -1,6 +1,6 @@
 {
   "name": "@b9g/url",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A fast, WPT-compliant URL and URLSearchParams in plain JavaScript, with no dependencies.",
   "license": "MIT",
   "type": "module",

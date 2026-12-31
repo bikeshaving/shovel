@@ -125,6 +125,51 @@ describe("URL", () => {
 	});
 });
 
+describe("instances", () => {
+	const url = (): URL => new URL("https://a.example/?a=1");
+
+	test("have no own keys, as in browsers", () => {
+		const changed = url();
+		changed.hash = "x";
+		changed.searchParams.append("b", "2");
+		const objects: object[] = [
+			url(),
+			new URL("/b", "https://a.example/"),
+			URL.parse("https://a.example/")!,
+			changed,
+			changed.searchParams,
+			new URLSearchParams("a=1"),
+			new URLSearchParams("a=1").entries(),
+		];
+		for (const object of objects) expect(Reflect.ownKeys(object)).toEqual([]);
+	});
+
+	test("a URL makes empty URLSearchParams", () => {
+		expect(new URLSearchParams(url() as any).toString()).toBe("");
+	});
+
+	test("work when frozen", () => {
+		const frozen = Object.freeze(url());
+		expect(frozen.host).toBe("a.example");
+		Object.freeze(frozen.searchParams).set("a", "2");
+		expect(frozen.href).toBe("https://a.example/?a=2");
+	});
+
+	test("members throw for other objects", () => {
+		const fake = Object.create(URL.prototype);
+		expect(() => fake.href).toThrow(TypeError);
+		expect(() => {
+			fake.href = "https://a.example/";
+		}).toThrow(TypeError);
+		expect(() => Object.create(URLSearchParams.prototype).size).toThrow(
+			TypeError,
+		);
+		expect(() => URLSearchParams.prototype.keys.call({} as any)).toThrow(
+			TypeError,
+		);
+	});
+});
+
 describe("URLSearchParams", () => {
 	test("url.searchParams and url.search follow each other", () => {
 		const url = new URL("https://a.example/?a=1&a=2");
