@@ -20,8 +20,25 @@ let backend: BroadcastChannelBackend | null = null;
 // with it, so there a message is a microtask.
 const isWorkerd = globalThis.navigator?.userAgent === "Cloudflare-Workers";
 
+const {setImmediate} = globalThis;
+
+function queueTask(callback: () => void): void {
+	if (isWorkerd) queueMicrotask(callback);
+	else if (typeof setImmediate === "function") setImmediate(callback);
+	else setTimeout(callback, 0);
+}
+
+/** How many messages are on their way to a channel of this isolate. */
+let queued = 0;
+
 const scope = createBroadcastScope({
-	queueTask: isWorkerd ? (callback) => queueMicrotask(callback) : undefined,
+	queueTask(callback) {
+		queued++;
+		queueTask(() => {
+			queued--;
+			callback();
+		});
+	},
 });
 
 export type ShovelBroadcastChannel = BroadcastChannel;
@@ -34,6 +51,18 @@ export const ShovelBroadcastChannel = scope.BroadcastChannel;
 export function setBroadcastChannelRelay(fn: Relay): void {
 	relay = fn;
 	updateTransport();
+}
+
+/**
+ * @internal Wait until the messages already posted have reached their
+ * channels, and those that their listeners post in turn, up to `timeout` ms.
+ * For shutdown: a listener may write to a database that is about to close.
+ */
+export async function drainBroadcastMessages(timeout: number): Promise<void> {
+	const deadline = performance.now() + timeout;
+	while (queued > 0 && performance.now() < deadline) {
+		await new Promise<void>((resolve) => queueTask(resolve));
+	}
 }
 
 /**

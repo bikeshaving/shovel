@@ -8,12 +8,22 @@
  * Nothing is read from the global object until a scope is made, and every
  * class it needs can be passed in, so this works in a realm with no Node.js
  * or web APIs of its own.
+ *
+ * It can share a realm with code that isn't trusted, such as a page's. That
+ * code may replace any builtin after the scope is made, so nothing here calls
+ * a method it could have replaced: no Map, Set, array method or iterator, only
+ * functions taken beforehand and properties of records that are never handed
+ * out. Keep it that way; the tests for a hostile realm check it.
  */
+
+const {apply} = Reflect;
 
 /** Carries messages between scopes. */
 export interface BroadcastTransport {
 	/**
 	 * Send a message to the other scopes. It must not come back to this one.
+	 * If this or `subscribe()` throws, the code that used the channel gets an
+	 * OperationError with the same message, never the error itself.
 	 * The data is already a copy, shared with this scope: don't change it.
 	 */
 	publish(name: string, data: unknown): void;
@@ -49,7 +59,10 @@ export interface BroadcastScope {
 	/** Give a message from elsewhere to this scope's channels only. */
 	deliver(name: string, data: unknown): void;
 
-	/** Replace the transport, moving the channels that are open to it. */
+	/**
+	 * Replace the transport, moving the channels that are open to it. Does
+	 * nothing if it is the current one.
+	 */
 	setTransport(transport: BroadcastTransport | null): void;
 }
 
@@ -74,17 +87,27 @@ interface Handler {
 	listener: (event: Event) => void;
 }
 
-const kName = Symbol("name");
-const kClosed = Symbol("closed");
-const kHandlers = Symbol("handlers");
+interface ChannelState {
+	readonly name: string;
+	readonly channel: EventTarget;
+	closed: boolean;
+	message: Handler | null;
+	messageerror: Handler | null;
 
-interface ChannelSlots {
-	[kName]: string;
-	[kClosed]: boolean;
-	[kHandlers]: Map<string, Handler>;
+	// The open channels of a name are a list, in the order they were made,
+	// which is the order a message reaches them
+	previous: ChannelState | null;
+	next: ChannelState | null;
 }
 
-type Channel = EventTarget & ChannelSlots;
+/** A name with open channels. */
+interface Entry {
+	first: ChannelState | null;
+	last: ChannelState | null;
+
+	/** Ends the subscription. Null if there is none. */
+	stop: (() => void) | null;
+}
 
 /** Make a BroadcastChannel class whose channels hear one another. */
 export function createBroadcastScope(
@@ -99,45 +122,67 @@ export function createBroadcastScope(
 		structuredClone = globalThis.structuredClone,
 	} = options;
 
-	// The open channels of each name, in the order they were made, which is the
-	// order a message reaches them
-	const open = new Map<string, Set<Channel>>();
-	const subscriptions = new Map<string, () => void>();
+	const {addEventListener, dispatchEvent, removeEventListener} =
+		EventTarget.prototype;
+
+	// By name, and with no prototype for a name to be found on
+	const entries: Record<string, Entry> = Object.create(null);
 	let transport = options.transport ?? null;
 
-	function subscribe(name: string): void {
-		if (transport === null) return;
-		subscriptions.set(
-			name,
-			transport.subscribe(name, (data) => deliver(name, data, null)),
-		);
+	/** Returns what ends the subscription, or null without a transport. */
+	function subscribe(name: string): (() => void) | null {
+		if (transport === null) return null;
+		let active = true;
+		const stop = transport.subscribe(name, (data) => {
+			if (active) deliver(name, data, null);
+		});
+		return () => {
+			active = false;
+			stop();
+		};
 	}
 
-	function unsubscribe(name: string): void {
-		const stop = subscriptions.get(name);
-		subscriptions.delete(name);
-		stop?.();
-	}
-
-	function deliver(name: string, data: unknown, from: Channel | null): void {
-		for (const channel of open.get(name) ?? []) {
-			if (channel === from) continue;
-			queueTask(() => {
-				// It may have closed since the message was sent
-				if (!channel[kClosed]) channel.dispatchEvent(createEvent(data));
-			});
+	/**
+	 * Call the transport for code that may not be trusted. What it throws may
+	 * belong to another realm, and would give that code the realm's Function.
+	 */
+	function callTransport<T>(call: () => T): T {
+		try {
+			return call();
+		} catch (error) {
+			throw new DOMException(getMessage(error), "OperationError");
 		}
+	}
+
+	function deliver(
+		name: string,
+		data: unknown,
+		from: ChannelState | null,
+	): void {
+		let state = entries[name]?.first ?? null;
+		for (; state !== null; state = state.next) {
+			if (state !== from) queueDelivery(state, data);
+		}
+	}
+
+	function queueDelivery(state: ChannelState, data: unknown): void {
+		queueTask(() => {
+			// It may have closed since the message was sent
+			if (state.closed) return;
+			apply(dispatchEvent, state.channel, [createEvent(data)]);
+		});
 	}
 
 	/** Every channel gets a copy of its own. */
 	function createEvent(data: unknown): Event {
-		let copy: unknown;
+		// With no prototype, since the constructor reads other members as well
+		const init = {__proto__: null, data: null as unknown, origin: origin()};
 		try {
-			copy = structuredClone(data);
+			init.data = structuredClone(data);
 		} catch (_error) {
-			return new MessageEvent("messageerror", {origin: origin()});
+			return new MessageEvent("messageerror", init);
 		}
-		return new MessageEvent("message", {data: copy, origin: origin()});
+		return new MessageEvent("message", init);
 	}
 
 	function serialize(message: unknown): unknown {
@@ -146,76 +191,129 @@ export function createBroadcastScope(
 		} catch (error) {
 			// Anything else was thrown by the message itself, as from a getter
 			if ((error as Error | null)?.name !== "DataCloneError") throw error;
-			if (error instanceof DOMException) throw error;
-			throw new DOMException((error as Error).message, "DataCloneError");
+			throw new DOMException(getMessage(error), "DataCloneError");
+		}
+	}
+
+	/**
+	 * Set an event handler attribute. It runs in turn with the listeners, from
+	 * where it was first set, and keeps that place when it is replaced.
+	 */
+	function setHandler(
+		state: ChannelState,
+		type: "message" | "messageerror",
+		value: unknown,
+	): void {
+		const handler = state[type];
+		const isCallback =
+			typeof value === "function" ||
+			(typeof value === "object" && value !== null);
+		if (!isCallback) {
+			state[type] = null;
+			if (handler !== null) {
+				apply(removeEventListener, state.channel, [type, handler.listener]);
+			}
+		} else if (handler !== null) {
+			handler.callback = value;
+		} else {
+			const added: Handler = {
+				callback: value,
+				listener(event) {
+					const {callback} = added;
+					if (typeof callback !== "function") return;
+					apply(callback as () => unknown, state.channel, [event]);
+				},
+			};
+			state[type] = added;
+			apply(addEventListener, state.channel, [type, added.listener]);
 		}
 	}
 
 	class BroadcastChannel extends EventTarget {
+		// An exception to the house style: a symbol would be an own key, which
+		// hands the state to whoever asks for the channel's keys. It is also what
+		// makes the members throw for an object that is not a channel.
+		// eslint-disable-next-line @b9g/no-private-fields -- see above
+		#state: ChannelState;
+
 		constructor(name: string) {
 			requireArgument("construct 'BroadcastChannel'", arguments.length);
+			const key = `${name}`;
 			super();
-			const channel = this as unknown as Channel;
-			channel[kName] = `${name}`;
-			channel[kClosed] = false;
-			channel[kHandlers] = new Map();
+			const state: ChannelState = {
+				name: key,
+				channel: this,
+				closed: false,
+				message: null,
+				messageerror: null,
+				previous: null,
+				next: null,
+			};
+			this.#state = state;
 
-			const channels = open.get(channel[kName]);
-			if (channels) {
-				channels.add(channel);
-			} else {
-				open.set(channel[kName], new Set([channel]));
-				subscribe(channel[kName]);
+			// Subscribe before anything else changes, in case it throws. An entry
+			// has no subscription if the transport refused it in setTransport().
+			let entry = entries[key];
+			const stop = entry?.stop ?? callTransport(() => subscribe(key));
+			if (entry === undefined) {
+				entry = entries[key] = {first: null, last: null, stop: null};
 			}
+			entry.stop = stop;
+			state.previous = entry.last;
+			if (entry.last === null) entry.first = state;
+			else entry.last.next = state;
+			entry.last = state;
 		}
 
 		get name(): string {
-			return check(this)[kName];
+			return this.#state.name;
 		}
 
 		get onmessage(): MessageHandler {
-			return getHandler(check(this), "message");
+			return (this.#state.message?.callback ?? null) as MessageHandler;
 		}
 
 		set onmessage(value: MessageHandler) {
-			setHandler(check(this), "message", value);
+			setHandler(this.#state, "message", value);
 		}
 
 		get onmessageerror(): MessageHandler {
-			return getHandler(check(this), "messageerror");
+			return (this.#state.messageerror?.callback ?? null) as MessageHandler;
 		}
 
 		set onmessageerror(value: MessageHandler) {
-			setHandler(check(this), "messageerror", value);
+			setHandler(this.#state, "messageerror", value);
 		}
 
 		postMessage(message: any): void {
-			const channel = check(this);
+			const state = this.#state;
 			requireArgument(
 				"execute 'postMessage' on 'BroadcastChannel'",
 				arguments.length,
 			);
-			if (channel[kClosed]) {
+			if (state.closed) {
 				throw new DOMException(
 					"BroadcastChannel is closed",
 					"InvalidStateError",
 				);
 			}
 			const data = serialize(message);
-			deliver(channel[kName], data, channel);
-			transport?.publish(channel[kName], data);
+			deliver(state.name, data, state);
+			callTransport(() => transport?.publish(state.name, data));
 		}
 
 		close(): void {
-			const channel = check(this);
-			if (channel[kClosed]) return;
-			channel[kClosed] = true;
-			const channels = open.get(channel[kName]);
-			channels?.delete(channel);
-			if (channels?.size === 0) {
-				open.delete(channel[kName]);
-				unsubscribe(channel[kName]);
-			}
+			const state = this.#state;
+			if (state.closed) return;
+			state.closed = true;
+			const entry = entries[state.name];
+			if (state.previous === null) entry.first = state.next;
+			else state.previous.next = state.next;
+			if (state.next === null) entry.last = state.previous;
+			else state.next.previous = state.previous;
+			if (entry.first !== null) return;
+			delete entries[state.name];
+			callTransport(() => entry.stop?.());
 		}
 	}
 
@@ -236,28 +334,47 @@ export function createBroadcastScope(
 			deliver(name, data, null);
 		},
 		setTransport(value) {
-			for (const name of subscriptions.keys()) {
+			// Leaving a transport and coming straight back can lose messages
+			if (value === transport) return;
+			for (const name in entries) {
+				const entry = entries[name];
+				const {stop} = entry;
+				entry.stop = null;
 				try {
-					unsubscribe(name);
+					stop?.();
 				} catch (_error) {
 					// The old transport may already be shut down
 				}
 			}
 			transport = value;
-			for (const name of open.keys()) subscribe(name);
+			let failure: {error: unknown} | null = null;
+			for (const name in entries) {
+				try {
+					entries[name].stop = subscribe(name);
+				} catch (error) {
+					failure ??= {error};
+				}
+			}
+			if (failure !== null) throw failure.error;
 		},
 	};
 }
 
 function getQueueTask(): (callback: () => void) => void {
+	const {setImmediate, setTimeout} = globalThis;
 	// setTimeout waits a millisecond or more in most runtimes
-	return typeof globalThis.setImmediate === "function"
+	return typeof setImmediate === "function"
 		? (callback) => {
-			globalThis.setImmediate(callback);
+			setImmediate(callback);
 		}
 		: (callback) => {
-			globalThis.setTimeout(callback, 0);
+			setTimeout(callback, 0);
 		};
+}
+
+function getMessage(error: unknown): string {
+	const message = (error as Error | null | undefined)?.message;
+	return typeof message === "string" ? message : "";
 }
 
 function requireArgument(action: string, count: number): void {
@@ -265,41 +382,4 @@ function requireArgument(action: string, count: number): void {
 	throw new TypeError(
 		`Failed to ${action}: 1 argument required, but only 0 present.`,
 	);
-}
-
-function check(value: object): Channel {
-	if (!Object.hasOwn(value, kName)) throw new TypeError("Illegal invocation");
-	return value as Channel;
-}
-
-function getHandler(channel: Channel, type: string): MessageHandler {
-	return (channel[kHandlers].get(type)?.callback ?? null) as MessageHandler;
-}
-
-/**
- * An event handler attribute: it runs in turn with the listeners, from where
- * it was first set, and keeps that place when it is replaced.
- */
-function setHandler(channel: Channel, type: string, value: unknown): void {
-	const handlers = channel[kHandlers];
-	const handler = handlers.get(type);
-	const isCallback =
-		typeof value === "function" ||
-		(typeof value === "object" && value !== null);
-	if (!isCallback) {
-		if (handler) channel.removeEventListener(type, handler.listener);
-		handlers.delete(type);
-	} else if (handler) {
-		handler.callback = value;
-	} else {
-		const added: Handler = {
-			callback: value,
-			listener(event) {
-				const {callback} = added;
-				if (typeof callback === "function") callback.call(channel, event);
-			},
-		};
-		handlers.set(type, added);
-		channel.addEventListener(type, added.listener);
-	}
 }

@@ -40,7 +40,7 @@ const scope = createBroadcastScope({
 });
 ```
 
-`scope.deliver(name, data)` hands in a message without a subscription, and `scope.setTransport(transport)` changes the transport and moves the open channels to it.
+`scope.deliver(name, data)` hands in a message without a subscription, and `scope.setTransport(transport)` changes the transport and moves the open channels to it. If a transport throws, the code that used the channel gets an `OperationError` with the same message.
 
 `data` has already been copied, and each channel that receives it gets another copy, so a transport must not change it. If a transport crosses a boundary by JSON, only what JSON can hold gets through.
 
@@ -60,6 +60,21 @@ createBroadcastScope({
 ```
 
 They default to the globals. `queueTask` defaults to `setImmediate()`, or to `setTimeout()` where there is none. Which scopes may hear one another, for instance only those of the same origin, is up to the transport.
+
+## Code that isn't trusted
+
+A channel can be given to code that isn't trusted, such as a page's in a browser or a plugin's in a sandbox:
+
+- **Nothing is on show.** A channel has no properties of its own, symbols included, and its class has only what the standard gives it.
+- **Replacing builtins does nothing.** After the scope is made, the package calls nothing that code in the realm could have replaced, whether `Map.prototype.get()`, `EventTarget.prototype.dispatchEvent()` or an accessor on `Object.prototype`.
+- **Nothing of the transport's gets out.** An error it throws is made anew with the realm's `DOMException`, since an object of another realm would give away that realm's `Function`.
+
+For this to hold:
+
+- Evaluate the package inside the realm, and make the scope before the other code runs. Its class and errors belong to the realm where it was evaluated.
+- Pass classes and functions that belong to the realm, `structuredClone()` above all: it makes what the channels receive.
+- Keep the scope, the transport and `queueTask` out of the code's reach.
+- Have the transport check what it is given. It decides which scopes may hear one another, and how much may be sent.
 
 ## Conformance
 
