@@ -22,6 +22,7 @@ import {type Cache, CustomCacheStorage} from "@b9g/cache";
 import {handleCacheResponse, PostMessageCache} from "@b9g/cache/postmessage";
 import {
 	deliverBroadcastMessage,
+	drainBroadcastMessages,
 	setBroadcastChannelBackend,
 	setBroadcastChannelRelay,
 	ShovelBroadcastChannel,
@@ -1487,10 +1488,6 @@ function openSubscription(
 	channel: string,
 ): void {
 	const bc = new ShovelBroadcastChannel(channel);
-	// Use addEventListener rather than `bc.onmessage = …`. workerd treats
-	// assigning the on-attribute as also registering a listener; combined
-	// with the BC delivery path that calls both `dispatchEvent` and
-	// `onmessage?.call`, a property-style handler fires twice per publish.
 	bc.addEventListener("message", (event: Event) => {
 		if (connection[kClosed]) return;
 		const frame = toFrame((event as MessageEvent).data);
@@ -2351,13 +2348,15 @@ const pendingMessageWork = new Set<Promise<unknown>>();
 const WEBSOCKET_DRAIN_TIMEOUT = 4000;
 
 /**
- * @internal Wait for outstanding async websocket handler work, up to
- * `timeout` ms (the same budget Bun's server gives in-flight requests at
+ * @internal Wait for outstanding async websocket handler work, and for the
+ * BroadcastChannel messages that handlers post, each up to `timeout` ms (the same budget Bun's server gives in-flight requests at
  * shutdown). A handler that never settles must not hold shutdown hostage.
  */
 export async function drainWebSocketMessageWork(
 	timeout: number = WEBSOCKET_DRAIN_TIMEOUT,
 ): Promise<void> {
+	// Handlers post to BroadcastChannels, before and after what they await
+	await drainBroadcastMessages(timeout);
 	if (pendingMessageWork.size === 0) return;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timedOut = new Promise<"timeout">((resolve) => {
@@ -2373,7 +2372,9 @@ export async function drainWebSocketMessageWork(
 			"Gave up waiting for {count} websocket handler promises after {timeout}ms",
 			{count: pendingMessageWork.size, timeout},
 		);
+		return;
 	}
+	await drainBroadcastMessages(timeout);
 }
 
 /**

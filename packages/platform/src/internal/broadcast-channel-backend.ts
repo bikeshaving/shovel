@@ -6,13 +6,9 @@
  * cross-worker and cross-process pub/sub).
  */
 
-export interface BroadcastChannelBackend {
-	/** Publish a message to a channel (called when local BC posts) */
-	publish(channelName: string, data: unknown): void;
+import type {BroadcastTransport} from "@b9g/broadcastchannel";
 
-	/** Subscribe to a channel (called when first BC instance for a name is created) */
-	subscribe(channelName: string, callback: (data: unknown) => void): () => void;
-
+export interface BroadcastChannelBackend extends BroadcastTransport {
 	/** Cleanup connections */
 	dispose(): Promise<void>;
 }

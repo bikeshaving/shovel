@@ -27,6 +27,7 @@
   ],
   "dependencies": {
     "@b9g/async-context": "workspace:*",
+    "@b9g/broadcastchannel": "workspace:*",
     "@b9g/http-errors": "workspace:*",
     "@b9g/cache": "workspace:*",
     "@b9g/filesystem": "workspace:*",

@@ -7,11 +7,16 @@ import {afterEach, describe, expect, it} from "bun:test";
 import type {BroadcastChannelBackend} from "../src/internal/broadcast-channel-backend.js";
 import {
 	deliverBroadcastMessage,
+	drainBroadcastMessages,
 	hasBroadcastChannelBackend,
 	setBroadcastChannelBackend,
 	setBroadcastChannelRelay,
 	ShovelBroadcastChannel,
 } from "../src/internal/broadcast-channel.js";
+import {
+	createOrderedDispatch,
+	drainWebSocketMessageWork,
+} from "../src/runtime.js";
 
 describe("BroadcastChannel", () => {
 	it("constructor sets name", () => {
@@ -177,22 +182,12 @@ describe("BroadcastChannel", () => {
 		ch2.close();
 	});
 
-	it("messageerror on uncloneable data", async () => {
-		const ch1 = new ShovelBroadcastChannel("error-test");
-		const ch2 = new ShovelBroadcastChannel("error-test");
-
-		const received = new Promise<MessageEvent>((resolve) => {
-			ch2.addEventListener("messageerror", (ev) => resolve(ev as MessageEvent));
-		});
-
-		// Functions can't be structured-cloned
-		ch1.postMessage(() => {});
-
-		const event = await received;
-		expect(event.type).toBe("messageerror");
-
-		ch1.close();
-		ch2.close();
+	it("postMessage throws on uncloneable data", () => {
+		const ch = new ShovelBroadcastChannel("error-test");
+		expect(() => ch.postMessage(() => {})).toThrow(
+			expect.objectContaining({name: "DataCloneError"}),
+		);
+		ch.close();
 	});
 });
 
@@ -392,5 +387,79 @@ describe("BroadcastChannel backend", () => {
 
 		ch2.close();
 		expect(unsubscribed).toBe(true); // Last instance closed
+	});
+});
+
+describe("BroadcastChannel during startup and shutdown", () => {
+	afterEach(() => {
+		setBroadcastChannelRelay(null as any);
+		setBroadcastChannelBackend(null as any);
+	});
+
+	// On Node the message loop sets its relay after the app's module has run.
+	// A Redis client that leaves and rejoins a channel at once can lose it.
+	it("setting a relay leaves a backend's subscriptions alone", () => {
+		const log: string[] = [];
+		setBroadcastChannelBackend({
+			publish() {},
+			subscribe(name) {
+				log.push(`subscribe ${name}`);
+				return () => log.push(`unsubscribe ${name}`);
+			},
+			async dispose() {},
+		});
+		const channel = new ShovelBroadcastChannel("module-scope");
+		setBroadcastChannelRelay(() => {});
+		// Other test files leave channels open in this process
+		expect(log.filter((line) => line.endsWith("module-scope"))).toEqual([
+			"subscribe module-scope",
+		]);
+		channel.close();
+	});
+
+	it("draining waits for messages, and for those their listeners post", async () => {
+		const names = ["first", "second"] as const;
+		const [first, second] = names.map((name) => ({
+			sender: new ShovelBroadcastChannel(name),
+			receiver: new ShovelBroadcastChannel(name),
+		}));
+		const heard: string[] = [];
+		first.receiver.onmessage = () => {
+			heard.push("first");
+			second.sender.postMessage(1);
+		};
+		second.receiver.onmessage = () => heard.push("second");
+		first.sender.postMessage(1);
+		await drainBroadcastMessages(1000);
+		expect(heard).toEqual(["first", "second"]);
+		for (const {sender, receiver} of [first, second]) {
+			sender.close();
+			receiver.close();
+		}
+	});
+
+	it("draining gives up on channels that never stop", async () => {
+		const a = new ShovelBroadcastChannel("echo");
+		const b = new ShovelBroadcastChannel("echo");
+		a.onmessage = () => a.postMessage(1);
+		b.onmessage = () => b.postMessage(1);
+		a.postMessage(1);
+		await drainBroadcastMessages(20);
+		a.close();
+		b.close();
+	});
+
+	it("websocket work is done only once its messages have arrived", async () => {
+		const a = new ShovelBroadcastChannel("presence");
+		const b = new ShovelBroadcastChannel("presence");
+		const heard: unknown[] = [];
+		b.onmessage = ({data}) => heard.push(data);
+		const dispatch = createOrderedDispatch();
+		dispatch.enqueue("1", async () => a.postMessage("left"));
+		await dispatch.drain();
+		await drainWebSocketMessageWork(1000);
+		expect(heard).toEqual(["left"]);
+		a.close();
+		b.close();
 	});
 });
